@@ -158,21 +158,32 @@ func (s *Server) importXLSX(w http.ResponseWriter, r *http.Request) {
 	if sheet == "" && len(sheets) > 0 {
 		sheet = sheets[0]
 	}
-	rows, err := f.GetRows(sheet)
+	it, err := f.Rows(sheet)
 	if err != nil {
 		fail(w, 400, "시트를 읽을 수 없습니다")
 		return
 	}
-	if len(rows) > 20001 {
-		rows = rows[:20001]
-	}
-	if rows == nil {
-		rows = [][]string{}
-	}
-	for i := range rows {
-		if rows[i] == nil {
-			rows[i] = []string{} // 빈 줄이 null 로 나가지 않게
+	defer it.Close()
+	// 조작된 파일이 메모리를 고갈시키지 못하게 줄·열·칸 길이를 읽는 즉시 자른다.
+	const maxRows, maxCols, maxCell = 20001, 200, 2000
+	rows := [][]string{}
+	for it.Next() && len(rows) < maxRows {
+		cols, err := it.Columns()
+		if err != nil {
+			fail(w, 400, "시트를 읽을 수 없습니다")
+			return
 		}
+		if len(cols) > maxCols {
+			cols = cols[:maxCols]
+		}
+		row := make([]string, len(cols))
+		for i, c := range cols {
+			if rs := []rune(c); len(rs) > maxCell {
+				c = string(rs[:maxCell])
+			}
+			row[i] = c
+		}
+		rows = append(rows, row)
 	}
 	writeJSON(w, 200, map[string]any{"sheets": sheets, "sheet": sheet, "rows": rows})
 }

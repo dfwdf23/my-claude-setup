@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // 내보내기 파일(.vbx): zip 안에 vbx.json + attachments/<건ID>/<파일>.
@@ -74,20 +75,38 @@ func (s *Server) exportBundle(w http.ResponseWriter, r *http.Request) {
 }
 
 type mergeReport struct {
-	From      string   `json:"from"`
-	Added     int      `json:"added"`
-	Updated   int      `json:"updated"`
-	Deleted   int      `json:"deleted"`
-	Skipped   int      `json:"skipped"`
-	Invalid   int      `json:"invalid"`
-	Suspected []string `json:"suspected"`
+	From        string   `json:"from"`
+	Added       int      `json:"added"`
+	Updated     int      `json:"updated"`
+	Deleted     int      `json:"deleted"`
+	Skipped     int      `json:"skipped"`
+	Invalid     int      `json:"invalid"`
+	Suspected   []string `json:"suspected"`
+	UpdatedList []string `json:"updatedList"`
+	DeletedList []string `json:"deletedList"`
+	Applied     bool     `json:"applied"`
 }
 
 func normAddr(a string) string {
 	return strings.Join(strings.Fields(a), "")
 }
 
+const (
+	maxBundleMeta  = 64 << 20 // vbx.json 압축 해제 상한
+	maxBundleCases = 50000
+	maxCaseAtts    = 200
+	maxBundleBytes = 3 << 30 // 첨부 총량 상한
+)
+
+// validStamp: 수정시각은 RFC3339 여야 하고 미래일 수 없다(조작된 시각으로 남의 자료를 덮거나 지우는 것 방지).
+func validStamp(ts string) bool {
+	t, err := time.Parse(time.RFC3339, ts)
+	return err == nil && t.Before(time.Now().Add(5*time.Minute))
+}
+
+// importBundle: ?dry=1 이면 무엇이 바뀌는지만 계산해 돌려주고, 아니면 실제로 합친다.
 func (s *Server) importBundle(w http.ResponseWriter, r *http.Request) {
+	dry := r.URL.Query().Get("dry") == "1"
 	r.Body = http.MaxBytesReader(w, r.Body, 2<<30)
 	up, _, err := r.FormFile("file")
 	if err != nil {
@@ -117,8 +136,8 @@ func (s *Server) importBundle(w http.ResponseWriter, r *http.Request) {
 		files[f.Name] = f
 	}
 	mf := files["vbx.json"]
-	if mf == nil || mf.UncompressedSize64 > 512<<20 {
-		fail(w, 400, "내보내기 파일(.vbx)이 아닙니다")
+	if mf == nil || mf.UncompressedSize64 > maxBundleMeta {
+		fail(w, 400, "내보내기 파일(.vbx)이 아니거나 너무 큽니다")
 		return
 	}
 	rc, err := mf.Open()
@@ -127,7 +146,7 @@ func (s *Server) importBundle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var meta bundleMeta
-	err = json.NewDecoder(io.LimitReader(rc, 512<<20)).Decode(&meta)
+	err = json.NewDecoder(io.LimitReader(rc, maxBundleMeta)).Decode(&meta)
 	rc.Close()
 	if err != nil || meta.Format != "vbx-bundle" {
 		fail(w, 400, "내보내기 파일 형식이 올바르지 않습니다")
@@ -137,37 +156,40 @@ func (s *Server) importBundle(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "더 새로운 버전에서 만든 파일입니다. 프로그램을 최신으로 바꾼 뒤 가져오세요")
 		return
 	}
+	if len(meta.Cases) > maxBundleCases {
+		fail(w, 400, "한 파일에 5만 건까지 합칠 수 있습니다")
+		return
+	}
 
 	s.store.mu.Lock()
 	defer s.store.mu.Unlock()
-	if _, err := s.store.backupLocked("premerge"); err != nil {
-		fail(w, 500, "백업 실패: "+err.Error())
-		return
+	rep := mergeReport{From: meta.ExportedBy, Suspected: []string{}, UpdatedList: []string{}, DeletedList: []string{}}
+	if len([]rune(rep.From)) > 60 {
+		rep.From = string([]rune(rep.From)[:60])
 	}
-	rep := mergeReport{From: meta.ExportedBy, Suspected: []string{}}
 	byAddr := map[string]string{}
 	for _, c := range s.store.liveCases() {
 		if k := normAddr(c.Address); k != "" {
 			byAddr[k] = c.ID
 		}
 	}
+	label := func(c *Case) string { return strings.TrimSpace(c.MgmtNo + " " + c.Address) }
+
+	// 1단계: 계획만 세운다(자료는 건드리지 않음).
+	type op struct {
+		in  *Case
+		old *Case
+	}
+	var ops []op
+	seen := map[string]bool{}
+	var total uint64
 	for _, in := range meta.Cases {
-		if in == nil || !reID.MatchString(in.ID) {
+		if in == nil || !reID.MatchString(in.ID) || seen[in.ID] || !validStamp(in.UpdatedAt) {
 			rep.Invalid++
 			continue
 		}
+		seen[in.ID] = true
 		normalize(in)
-		// 첨부: 이름 규칙에 맞고 실제 파일이 들어 있는 것만 받아들인다(경로 조작 방지).
-		atts := []Attachment{}
-		for _, a := range in.Attachments {
-			zf := files["attachments/"+in.ID+"/"+a.File]
-			if !reFile.MatchString(a.File) || !reID.MatchString(a.ID) || zf == nil || !allowedExt[extOf(a.File)] || zf.UncompressedSize64 > maxAttach {
-				continue
-			}
-			a.Name = filepath.Base(strings.ReplaceAll(a.Name, "\\", "/"))
-			atts = append(atts, a)
-		}
-		in.Attachments = atts
 		old := s.store.find(in.ID)
 		if old != nil && old.UpdatedAt >= in.UpdatedAt {
 			rep.Skipped++
@@ -175,48 +197,90 @@ func (s *Server) importBundle(w http.ResponseWriter, r *http.Request) {
 		}
 		if in.Deleted {
 			if old == nil || old.Deleted {
-				rep.Skipped++
-				if old == nil {
-					s.store.db.Cases = append(s.store.db.Cases, &Case{ID: in.ID, UpdatedAt: in.UpdatedAt, Deleted: true, Articles: []string{}, History: []HistoryItem{}, Fines: []Fine{}, Attachments: []Attachment{}})
-				}
+				rep.Skipped++ // 내가 가진 적 없는 건의 삭제 표식은 보관하지 않는다
 				continue
 			}
-			*old = Case{ID: in.ID, MgmtNo: old.MgmtNo, CreatedAt: old.CreatedAt, UpdatedAt: in.UpdatedAt, Deleted: true}
-			normalize(old)
-			os.RemoveAll(filepath.Join(s.store.attDir(), in.ID))
 			rep.Deleted++
+			rep.DeletedList = append(rep.DeletedList, label(old))
+			ops = append(ops, op{in, old})
 			continue
 		}
+		// 첨부: 이름 규칙에 맞고 실제 파일이 들어 있는 것만 받아들인다(경로 조작·형식 위장 방지).
+		atts := []Attachment{}
 		for _, a := range in.Attachments {
-			p, err := s.store.attPath(in.ID, a.File)
+			zf := files["attachments/"+in.ID+"/"+a.File]
+			if len(atts) >= maxCaseAtts || !reFile.MatchString(a.File) || !reID.MatchString(a.ID) || zf == nil || !allowedExt[extOf(a.File)] || zf.UncompressedSize64 > maxAttach {
+				continue
+			}
+			total += zf.UncompressedSize64
+			a.Name = safeAttName(a.Name, a.File)
+			atts = append(atts, a)
+		}
+		in.Attachments = atts
+		if old == nil || old.Deleted {
+			if k := normAddr(in.Address); k != "" {
+				if other, ok := byAddr[k]; ok && other != in.ID {
+					rep.Suspected = append(rep.Suspected, in.Address)
+				}
+			}
+			rep.Added++
+		} else {
+			rep.Updated++
+			rep.UpdatedList = append(rep.UpdatedList, label(old))
+		}
+		ops = append(ops, op{in, old})
+	}
+	if total > maxBundleBytes {
+		fail(w, 400, "첨부파일 총량이 너무 큽니다(3GB 초과)")
+		return
+	}
+	if dry {
+		writeJSON(w, 200, rep)
+		return
+	}
+
+	// 2단계: 첨부를 먼저 풀고(실패하면 푼 것을 되돌림), 그다음 대장을 바꾼다.
+	if _, err := s.store.backupLocked("premerge"); err != nil {
+		fail(w, 500, "백업 실패: "+err.Error())
+		return
+	}
+	var created []string
+	for _, o := range ops {
+		for _, a := range o.in.Attachments {
+			p, err := s.store.attPath(o.in.ID, a.File)
 			if err != nil {
 				continue
 			}
 			if _, err := os.Stat(p); err == nil {
 				continue
 			}
-			if err := extract(files["attachments/"+in.ID+"/"+a.File], p); err != nil {
-				fail(w, 500, "첨부 복사 실패: "+err.Error())
+			if err := extract(files["attachments/"+o.in.ID+"/"+a.File], p); err != nil {
+				for _, c := range created {
+					os.Remove(c)
+				}
+				fail(w, 500, "첨부 복사 실패(변경하지 않았습니다): "+err.Error())
 				return
 			}
+			created = append(created, p)
 		}
-		if old == nil {
-			if k := normAddr(in.Address); k != "" {
-				if other, ok := byAddr[k]; ok && other != in.ID {
-					rep.Suspected = append(rep.Suspected, in.Address)
-				}
-			}
-			s.store.db.Cases = append(s.store.db.Cases, in)
-			rep.Added++
-		} else {
-			*old = *in
-			rep.Updated++
+	}
+	for _, o := range ops {
+		switch {
+		case o.in.Deleted:
+			*o.old = Case{ID: o.in.ID, MgmtNo: o.old.MgmtNo, CreatedAt: o.old.CreatedAt, UpdatedAt: o.in.UpdatedAt, Deleted: true}
+			normalize(o.old)
+			s.store.trashAtt(o.in.ID)
+		case o.old == nil:
+			s.store.db.Cases = append(s.store.db.Cases, o.in)
+		default:
+			*o.old = *o.in
 		}
 	}
 	if err := s.store.save(); err != nil {
 		fail(w, 500, "저장 실패: "+err.Error())
 		return
 	}
+	rep.Applied = true
 	writeJSON(w, 200, rep)
 }
 

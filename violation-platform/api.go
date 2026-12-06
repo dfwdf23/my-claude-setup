@@ -1,8 +1,10 @@
 package main
 
 import (
+	"crypto/rand"
 	"crypto/subtle"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,8 +24,12 @@ import (
 var webFS embed.FS
 
 type Server struct {
-	store  *Store
-	token  string
+	store   *Store
+	token   string // 세션 쿠키 값(주소·명령줄에 노출되지 않음)
+	secret  string // instance.json 에 기록: 재실행 시 창을 다시 띄워 달라는 요청 확인용
+	dataDir string
+	tkMu    sync.Mutex
+	tickets map[string]time.Time // 일회용 입장권(?t=)
 	host   string // 127.0.0.1:port
 	lookup *Lookup
 	quit   chan struct{}
@@ -41,6 +47,39 @@ var allowedExt = map[string]bool{
 var inlineExt = map[string]string{"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "gif": "image/gif", "webp": "image/webp", "bmp": "image/bmp"}
 
 const maxAttach = 30 << 20
+
+func randHex(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b)
+}
+
+// launchURL: 한 번만 쓸 수 있는 입장권이 붙은 주소. 쓰이면 세션 쿠키로 바뀌고 폐기된다.
+func (s *Server) launchURL() string {
+	t := randHex(24)
+	s.tkMu.Lock()
+	if s.tickets == nil {
+		s.tickets = map[string]time.Time{}
+	}
+	for k, exp := range s.tickets {
+		if time.Now().After(exp) {
+			delete(s.tickets, k)
+		}
+	}
+	s.tickets[t] = time.Now().Add(5 * time.Minute)
+	s.tkMu.Unlock()
+	return "http://" + s.host + "/?t=" + t
+}
+
+func (s *Server) useTicket(t string) bool {
+	s.tkMu.Lock()
+	defer s.tkMu.Unlock()
+	exp, ok := s.tickets[t]
+	delete(s.tickets, t)
+	return ok && time.Now().Before(exp)
+}
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -103,9 +142,22 @@ func (s *Server) guard(next http.Handler) http.Handler {
 			http.Error(w, "forbidden", 403)
 			return
 		}
-		if r.Method == "GET" && r.URL.Path == "/" && r.URL.Query().Get("t") != "" {
-			if subtle.ConstantTimeCompare([]byte(r.URL.Query().Get("t")), []byte(s.token)) != 1 {
+		if r.Method == "POST" && r.URL.Path == "/api/reopen" {
+			// 실행파일을 한 번 더 눌렀을 때: 이미 떠 있는 프로그램이 직접 창을 다시 연다.
+			if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-VBX-Secret")), []byte(s.secret)) != 1 {
 				http.Error(w, "forbidden", 403)
+				return
+			}
+			if err := openAppWindow(s.dataDir, s.launchURL()); err != nil {
+				http.Error(w, err.Error(), 500)
+				return
+			}
+			w.WriteHeader(204)
+			return
+		}
+		if r.Method == "GET" && r.URL.Path == "/" && r.URL.Query().Get("t") != "" {
+			if !s.useTicket(r.URL.Query().Get("t")) {
+				http.Error(w, "만료된 주소입니다. 실행파일을 다시 열어 주세요.", 403)
 				return
 			}
 			http.SetCookie(w, &http.Cookie{Name: "vbx", Value: s.token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
@@ -251,8 +303,9 @@ func (s *Server) addAttachment(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "대상을 찾을 수 없습니다")
 		return
 	}
-	att := Attachment{ID: newID(), Name: filepath.Base(strings.ReplaceAll(hdr.Filename, "\\", "/")), AddedAt: nowStamp()}
+	att := Attachment{ID: newID(), AddedAt: nowStamp()}
 	att.File = att.ID + "." + ext
+	att.Name = safeAttName(hdr.Filename, att.File)
 	p, err := s.store.attPath(id, att.File)
 	if err != nil {
 		fail(w, 400, err.Error())
@@ -320,7 +373,7 @@ func (s *Server) getAttachment(w http.ResponseWriter, r *http.Request) {
 		disp, ct = "inline", t
 	}
 	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Content-Disposition", mime.FormatMediaType(disp, map[string]string{"filename": att.Name}))
+	w.Header().Set("Content-Disposition", mime.FormatMediaType(disp, map[string]string{"filename": safeAttName(att.Name, att.File)}))
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	f, err := os.Open(p)
 	if err != nil {

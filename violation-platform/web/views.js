@@ -189,12 +189,22 @@ function viewData() {
       h('td', { class: 'r' }, h('button', { class: 'btn sm', onclick: async () => { if (!(await confirmBox('이 시점으로 되돌릴까요?', `${bakName(b.name)} · ${b.cases}건\n\n현재 자료는 “복원 전” 백업으로 먼저 보관한 뒤 되돌립니다.`, '복원'))) return;
         try { await api('POST', '/api/backups/restore', { name: b.name }); await load(); toast('복원했습니다'); render(); } catch (e) { fail(e); } } }, '이 시점으로 복원'))))))) : h('div', { class: 'muted small' }, '아직 백업이 없습니다. 자료가 생기면 실행할 때마다 자동으로 쌓입니다.'));
   api('GET', '/api/backups').then(drawBak).catch(fail);
+  const summary = (f, r) => `■ ${f.name}${r.from ? ` (${r.from})` : ''}\n   새로 추가 ${r.added}건 · 최신본으로 갱신 ${r.updated}건 · 삭제 반영 ${r.deleted}건 · 변동 없음 ${r.skipped}건` + (r.invalid ? ` · 형식 오류로 제외 ${r.invalid}건` : '')
+    + (r.updatedList.length ? `\n   갱신: ${r.updatedList.slice(0, 5).join(', ')}${r.updatedList.length > 5 ? ' 외' : ''}` : '')
+    + (r.deletedList.length ? `\n   ⚠ 내 대장에서 삭제되는 건: ${r.deletedList.slice(0, 5).join(', ')}${r.deletedList.length > 5 ? ' 외' : ''}` : '')
+    + (r.suspected.length ? `\n   ⚠ 같은 지번이 이미 있어 중복이 의심되는 건 ${r.suspected.length}건: ${r.suspected.slice(0, 5).join(', ')}${r.suspected.length > 5 ? ' 외' : ''}` : '');
+  const send = (f, dry) => { const fd = new FormData(); fd.append('file', f); return api('POST', '/api/import/bundle' + (dry ? '?dry=1' : ''), fd); };
   const file = h('input', { type: 'file', accept: '.vbx', multiple: true, hidden: true, onchange: async e => {
+    const files = [...e.target.files]; e.target.value = '';
+    if (!files.length) return;
+    // 1) 미리보기: 무엇이 바뀌는지 먼저 보여 주고 확인받는다.
+    const pre = [], good = [];
+    for (const f of files) { try { pre.push(summary(f, await send(f, true))); good.push(f); } catch (err) { pre.push(`■ ${f.name}\n   가져올 수 없음: ${err.message}`); } }
+    if (!good.length) return void modal({ title: '합칠 수 있는 파일이 없습니다', body: pre.join('\n\n'), buttons: [{ label: '확인', cls: 'pri', value: true }] });
+    if (!(await confirmBox('이렇게 합칠까요?', pre.join('\n\n') + '\n\n합치기 직전 상태는 자동 백업되어 되돌릴 수 있습니다.', '합치기'))) return;
+    // 2) 적용
     const lines = [];
-    for (const f of e.target.files) { const fd = new FormData(); fd.append('file', f);
-      try { const r = await api('POST', '/api/import/bundle', fd); lines.push(`■ ${f.name}${r.from ? ` (${r.from})` : ''}\n   새로 추가 ${r.added}건 · 최신본으로 갱신 ${r.updated}건 · 삭제 반영 ${r.deleted}건 · 변동 없음 ${r.skipped}건` + (r.invalid ? ` · 형식 오류 ${r.invalid}건` : '') + (r.suspected.length ? `\n   ⚠ 같은 지번이 이미 있어 중복이 의심되는 건 ${r.suspected.length}건: ${r.suspected.slice(0, 5).join(', ')}${r.suspected.length > 5 ? ' 외' : ''}` : '')); }
-      catch (err) { lines.push(`■ ${f.name}\n   실패: ${err.message}`); } }
-    e.target.value = '';
+    for (const f of good) { try { lines.push(summary(f, await send(f, false))); } catch (err) { lines.push(`■ ${f.name}\n   실패: ${err.message}`); } }
     try { await load(); } catch (err) { fail(err); }
     render();
     modal({ title: '합치기 결과', body: lines.join('\n\n'), buttons: [{ label: '확인', cls: 'pri', value: true }] });

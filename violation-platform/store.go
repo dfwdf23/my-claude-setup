@@ -101,6 +101,58 @@ func newID() string {
 func (s *Store) dbPath() string     { return filepath.Join(s.dir, "db.json") }
 func (s *Store) attDir() string     { return filepath.Join(s.dir, "attachments") }
 func (s *Store) backupDir() string  { return filepath.Join(s.dir, "backups") }
+func (s *Store) trashDir() string   { return filepath.Join(s.dir, "attachments-trash") }
+
+// trashAtt: 건의 첨부 폴더를 지우지 않고 휴지통으로 옮긴다(삭제·합치기 실수 복구용).
+func (s *Store) trashAtt(id string) {
+	if !reID.MatchString(id) {
+		return
+	}
+	src := filepath.Join(s.attDir(), id)
+	if _, err := os.Stat(src); err != nil {
+		return
+	}
+	_ = os.MkdirAll(s.trashDir(), 0o700)
+	dst := filepath.Join(s.trashDir(), id+"__"+time.Now().Format("20060102-150405.000000000"))
+	if os.Rename(src, dst) != nil {
+		_ = os.RemoveAll(src)
+	}
+}
+
+// untrashAtt: 복원된 건의 첨부 폴더가 없으면 휴지통의 가장 최근 것을 되돌린다.
+func (s *Store) untrashAtt(id string) {
+	if _, err := os.Stat(filepath.Join(s.attDir(), id)); err == nil {
+		return
+	}
+	m, _ := filepath.Glob(filepath.Join(s.trashDir(), id+"__*"))
+	if len(m) == 0 {
+		return
+	}
+	sort.Strings(m)
+	_ = os.Rename(m[len(m)-1], filepath.Join(s.attDir(), id))
+}
+
+// safeAttName: 표시·다운로드용 이름. 확장자는 실제 저장 파일의 (검증된) 확장자와 반드시 같게 한다.
+func safeAttName(name, file string) string {
+	name = filepath.Base(strings.ReplaceAll(name, "\\", "/"))
+	name = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || strings.ContainsRune(`<>:"|?*`, r) {
+			return -1
+		}
+		return r
+	}, name)
+	if rs := []rune(name); len(rs) > 120 {
+		name = string(rs[len(rs)-120:])
+	}
+	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(file), "."))
+	if name == "" || name == "." {
+		name = "첨부"
+	}
+	if strings.ToLower(strings.TrimPrefix(filepath.Ext(name), ".")) != ext {
+		name += "." + ext
+	}
+	return name
+}
 func (s *Store) attPath(caseID, file string) (string, error) {
 	if !reID.MatchString(caseID) || !reFile.MatchString(file) {
 		return "", errors.New("잘못된 첨부 경로")
@@ -226,7 +278,7 @@ func (s *Store) deleteLocked(id string) bool {
 	// 삭제 표식(톰스톤)만 남겨 합치기 때 삭제가 전파되도록 한다.
 	*c = Case{ID: id, MgmtNo: c.MgmtNo, CreatedAt: c.CreatedAt, UpdatedAt: nowStamp(), Deleted: true}
 	normalize(c)
-	_ = os.RemoveAll(filepath.Join(s.attDir(), id))
+	s.trashAtt(id)
 	return true
 }
 
@@ -344,6 +396,9 @@ func (s *Store) restoreLocked(name string) error {
 	}
 	for _, c := range d.Cases {
 		normalize(c)
+		if !c.Deleted && len(c.Attachments) > 0 && reID.MatchString(c.ID) {
+			s.untrashAtt(c.ID)
+		}
 	}
 	s.db = d
 	return s.save()
