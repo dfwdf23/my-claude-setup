@@ -21,21 +21,23 @@ function guessCase(folder, fileNames, docs) {
   c.dong = (/([가-힣0-9]+(?:동|리|가))\s*(?:산\s*)?\d/.exec(c.address) || [, ''])[1];
   const name = s => (/(?:^|[\s:：,(])([가-힣]{2,5})(?=$|[\s,()귀하님외])/.exec(' ' + (s || '').replace(/주식회사|\(주\)|㈜/g, ' ')) || [, ''])[1];
   c.owner = name(after('건축주', '소유자', '위반자', '행위자', '성명', '수신'));
-  if (!c.owner) { // 폴더 이름의 낱말 중 사람 이름처럼 보이는 것
-    const skip = /(동|리|가|읍|면|시|군|구|증축|신축|변경|대수선|건축물|위반|민원|완료|명령|통지|부과|예고|촉구)$/;
+  if (!c.owner && firstAddr(folder)) { // 지번이 든 폴더 이름의 낱말 중 사람 이름처럼 보이는 것
+    const skip = /(동|리|가|읍|면|시|군|구|증축|신축|변경|대수선|건축물|위반|민원|완료|명령|통지|부과|예고|촉구|기타|사진|모음|자료|서류|현장|조사|철거|복구|미상)$/;
     c.owner = folder.replace(ADDR_RE, ' ').split(/[\s_\-.,()\[\]]+/).find(w => /^[가-힣]{2,4}$/.test(w) && !skip.test(w)) || '';
   }
   const num = s => { const m = /(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)/.exec(s || ''); return m ? parseFloat(m[1].replace(/,/g, '')) : 0; };
   c.area = num(after('위반면적', '면적')) || num((/(\d[\d,]*(?:\.\d+)?)\s*(?:㎡|m2|m²|제곱미터)/.exec(text) || [, ''])[1]);
-  c.receivedDate = toDate(after('적발일', '접수일', '단속일', '조사일', '점검일', '확인일')) || toDate((folder.match(DATE_RE) || [''])[0]) || toDate((/(?:^|\D)((?:19|20)\d{6})(?:\D|$)/.exec(folder) || [, ''])[1])
-    || [...new Set((text.match(DATE_RE) || []).map(toDate).filter(Boolean))].sort()[0] || '';
   c.dueDate = toDate(after('시정기한', '이행기한', '시정기간'));
+  // 접수(적발)일: 이름표 → 폴더 이름의 날짜 → 문서에서 가장 이른 날짜(시정기한은 제외)
+  c.receivedDate = toDate(after('적발일', '접수일', '단속일', '조사일', '점검일', '확인일')) || toDate((folder.match(DATE_RE) || [''])[0]) || toDate((/(?:^|\D)((?:19|20)\d{6})(?:\D|$)/.exec(folder) || [, ''])[1])
+    || [...new Set((text.match(DATE_RE) || []).map(toDate).filter(d => d && d !== c.dueDate))].sort()[0] || '';
   const hay = folder + '\n' + fileNames.join('\n') + '\n' + text;
   c.vtype = /용도\s*변경/.test(hay) ? '무단용도변경' : /대수선/.test(hay) ? '무단대수선' : /가설\s*건축물|컨테이너|천막/.test(hay) ? '가설건축물' : /증축/.test(hay) ? '무단증축' : /신축/.test(hay) ? '무단신축' : /조경|공지/.test(hay) ? '조경·공지 훼손' : '기타';
   c.structure = (/(경량철골조?|철근콘크리트조?|일반철골조?|조적조|목조|샌드위치\s*패널|컨테이너|철파이프|천막)/.exec(text) || [, ''])[1];
-  c.use = after('용도') .slice(0, 20) || (/(창고|주택|주거|사무실|사무소|점포|음식점|근린생활시설|공장|차고|주차장|화장실|보일러실)/.exec(text) || [, ''])[1];
-  if (/[:：\n]/.test(c.use) || c.use.length > 12) c.use = (/(창고|주택|주거|사무실|사무소|점포|음식점|근린생활시설|공장|차고|주차장)/.exec(c.use + text) || [, ''])[1];
   c.desc = after('위반내용', '위반사항', '위반행위').slice(0, 200);
+  const USE_RE = /(창고|주택|주거|사무실|사무소|점포|음식점|근린생활시설|공장|차고|주차장|화장실|보일러실|축사|작업장)/;
+  const useLab = after('용도'); // "용도변경"의 "변경"처럼 이름표가 아닌 경우는 버린다
+  c.use = (USE_RE.exec(/^변경/.test(useLab) ? '' : useLab) || /(창고|주택|주거|사무실|사무소|점포|음식점|공장|차고|주차장|축사|작업장)(?:으로|로)\s*(?:무단|사용|용도|변경|이용)/.exec(c.desc) || /(?:하여|으로|로)\s*(창고|주택|주거|사무실|사무소|점포|음식점|공장|차고|주차장|축사|작업장)/.exec(c.desc) || USE_RE.exec(c.desc) || USE_RE.exec(text) || [, ''])[1];
   c.phone = (/(01[016789]\s*-?\s*\d{3,4}\s*-?\s*\d{4})/.exec(text) || [, ''])[1].replace(/\s/g, '');
   c.articles = ARTICLES.filter(a => new RegExp('제\\s*' + /제(\d+)조/.exec(a)[1] + '\\s*조(?!\\s*의)').test(text));
   // 처리단계는 문서 제목(파일 이름과 각 문서 첫머리)으로 판단한다. 본문의 "이행강제금이 부과되며" 같은 안내 문구에 속지 않게.
@@ -122,13 +124,13 @@ async function importFolder() {
   const cell = (r, k, w, type) => h('td', {}, h('input', { type: type || 'text', value: r.g[k] || '', style: `min-width:${w}px;padding:6px 8px`, 'aria-label': k, oninput: e => { r.g[k] = type === 'number' ? +e.target.value || 0 : e.target.value; if (k === 'address') drawSum(); } }));
   for (const r of rows) tbody.append(h('tr', { style: 'cursor:default' },
     h('td', {}, h('input', { type: 'checkbox', style: 'width:auto', checked: r.on, 'aria-label': r.folder + ' 등록', onchange: e => { r.on = e.target.checked; drawSum(); } })),
-    h('td', { style: 'max-width:200px' }, h('div', { style: 'font-weight:600;overflow-wrap:anywhere' }, r.folder), h('div', { class: 'small muted' }, `파일 ${r.files.length}개 · 문서 ${r.docs}개 읽음` + (r.dup ? ' · 대장에 있음' : '') + (r.g.usedAI ? ' · AI' : '')),
+    h('td', { style: 'min-width:190px;max-width:260px' }, h('div', { style: 'font-weight:600;overflow-wrap:anywhere' }, r.folder), h('div', { class: 'small muted' }, `파일 ${r.files.length}개 · 문서 ${r.docs}개 읽음` + (r.dup ? ' · 대장에 있음' : '') + (r.g.usedAI ? ' · AI' : '')),
       r.unread.length ? h('div', { class: 'small', style: 'color:var(--warn)', title: r.unread.join('\n') }, `못 읽은 문서 ${r.unread.length}개`) : null),
     cell(r, 'address', 170), cell(r, 'owner', 80), h('td', {}, sel(VTYPES, r.g.vtype, { style: 'padding:6px 8px;min-width:120px', oninput: e => { r.g.vtype = e.target.value; } })),
     cell(r, 'area', 70, 'number'), cell(r, 'receivedDate', 130, 'date'), h('td', {}, sel(STAGES, r.g.stage, { style: 'padding:6px 8px;min-width:120px', oninput: e => { r.g.stage = e.target.value; } })), cell(r, 'desc', 220)));
   drawSum();
   const go1 = await modal({ title: '읽은 내용 확인', wide: true, body: h('div', { style: 'white-space:normal' }, h('p', { style: 'margin-top:0' }, '자동으로 읽은 값입니다. 틀린 칸은 바로 고치고, 등록하지 않을 폴더는 체크를 푸세요. 지번이 비어 있는 폴더는 등록되지 않습니다. 폴더 안의 사진·문서는 해당 건의 첨부로 함께 들어갑니다.'),
-    h('div', { class: 'tablewrap', style: 'max-height:52vh;box-shadow:none;border:1px solid var(--line)' }, h('table', { class: 't' }, h('thead', {}, h('tr', {}, ['', '폴더', '대지위치(지번)', '건축주', '위반유형', '면적(㎡)', '접수(적발)일', '처리단계', '위반내용'].map(x => h('th', { style: 'cursor:default' }, x)))), tbody)), h('div', { style: 'margin-top:10px' }, sum)),
+    h('div', { class: 'tablewrap', style: 'max-height:52vh;box-shadow:none;border:1px solid var(--line)' }, h('table', { class: 't', style: 'min-width:1180px' }, h('thead', {}, h('tr', {}, ['', '폴더', '대지위치(지번)', '건축주', '위반유형', '면적(㎡)', '접수(적발)일', '처리단계', '위반내용'].map(x => h('th', { style: 'cursor:default' }, x)))), tbody)), h('div', { style: 'margin-top:10px' }, sum)),
     buttons: [{ label: '취소', value: false }, { label: '등록', cls: 'pri', value: true }] });
   if (!go1) return;
   const todo = rows.filter(r => r.on && String(r.g.address || '').trim());
