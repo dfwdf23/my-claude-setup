@@ -77,9 +77,10 @@ type DB struct {
 }
 
 type Store struct {
-	mu  sync.Mutex
-	dir string
-	db  DB
+	mu       sync.Mutex
+	dir      string
+	db       DB
+	bakCount map[string]int
 }
 
 var (
@@ -98,10 +99,10 @@ func newID() string {
 	return hex.EncodeToString(b)
 }
 
-func (s *Store) dbPath() string     { return filepath.Join(s.dir, "db.json") }
-func (s *Store) attDir() string     { return filepath.Join(s.dir, "attachments") }
-func (s *Store) backupDir() string  { return filepath.Join(s.dir, "backups") }
-func (s *Store) trashDir() string   { return filepath.Join(s.dir, "attachments-trash") }
+func (s *Store) dbPath() string    { return filepath.Join(s.dir, "db.json") }
+func (s *Store) attDir() string    { return filepath.Join(s.dir, "attachments") }
+func (s *Store) backupDir() string { return filepath.Join(s.dir, "backups") }
+func (s *Store) trashDir() string  { return filepath.Join(s.dir, "attachments-trash") }
 
 // trashAtt: 건의 첨부 폴더를 지우지 않고 휴지통으로 옮긴다(삭제·합치기 실수 복구용).
 func (s *Store) trashAtt(id string) {
@@ -209,10 +210,27 @@ func (s *Store) save() error {
 		return err
 	}
 	tmp := s.dbPath() + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.dbPath())
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync() // 정전에도 파일이 비지 않게 디스크까지 내려쓴다
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	// 백신·색인 프로그램이 파일을 잠깐 잡고 있으면 교체가 실패할 수 있어 몇 번 다시 시도한다.
+	for i := 0; ; i++ {
+		if err = os.Rename(tmp, s.dbPath()); err == nil || i >= 6 {
+			return err
+		}
+		time.Sleep(120 * time.Millisecond)
+	}
 }
 
 func (s *Store) find(id string) *Case {
@@ -224,7 +242,7 @@ func (s *Store) find(id string) *Case {
 	return nil
 }
 
-func (s *Store) nextMgmtNo(year string) string {
+func (s *Store) maxMgmtNo(year string) int {
 	max := 0
 	for _, c := range s.db.Cases {
 		if strings.HasPrefix(c.MgmtNo, year+"-") {
@@ -234,7 +252,27 @@ func (s *Store) nextMgmtNo(year string) string {
 			}
 		}
 	}
-	return fmt.Sprintf("%s-%04d", year, max+1)
+	return max
+}
+
+func (s *Store) nextMgmtNo(year string) string {
+	return fmt.Sprintf("%s-%04d", year, s.maxMgmtNo(year)+1)
+}
+
+func caseYear(c *Case) string {
+	if len(c.ReceivedDate) >= 4 {
+		return c.ReceivedDate[:4]
+	}
+	return time.Now().Format("2006")
+}
+
+// bumpStamp: 수정시각은 항상 이전 값보다 뒤가 되게 한다(PC 간 시계 차이로 내 수정이 묻히지 않도록).
+func bumpStamp(prev string) string {
+	now := time.Now().UTC()
+	if t, err := time.Parse(time.RFC3339, prev); err == nil && !now.After(t) {
+		now = t.Add(time.Second)
+	}
+	return now.Format(time.RFC3339)
 }
 
 // upsert: 첨부 목록은 서버가 관리하므로 클라이언트 값은 무시한다.
@@ -242,6 +280,9 @@ func (s *Store) upsertLocked(in *Case) *Case {
 	normalize(in)
 	now := nowStamp()
 	old := s.find(in.ID)
+	if old != nil {
+		now = bumpStamp(old.UpdatedAt)
+	}
 	in.UpdatedAt = now
 	in.Deleted = false
 	if old != nil && !old.Deleted {
@@ -256,11 +297,7 @@ func (s *Store) upsertLocked(in *Case) *Case {
 	in.CreatedAt = now
 	in.Attachments = []Attachment{}
 	if in.MgmtNo == "" {
-		year := time.Now().Format("2006")
-		if len(in.ReceivedDate) >= 4 {
-			year = in.ReceivedDate[:4]
-		}
-		in.MgmtNo = s.nextMgmtNo(year)
+		in.MgmtNo = s.nextMgmtNo(caseYear(in))
 	}
 	if old != nil {
 		*old = *in
@@ -276,7 +313,7 @@ func (s *Store) deleteLocked(id string) bool {
 		return false
 	}
 	// 삭제 표식(톰스톤)만 남겨 합치기 때 삭제가 전파되도록 한다.
-	*c = Case{ID: id, MgmtNo: c.MgmtNo, CreatedAt: c.CreatedAt, UpdatedAt: nowStamp(), Deleted: true}
+	*c = Case{ID: id, MgmtNo: c.MgmtNo, CreatedAt: c.CreatedAt, UpdatedAt: bumpStamp(c.UpdatedAt), Deleted: true}
 	normalize(c)
 	s.trashAtt(id)
 	return true
@@ -334,9 +371,17 @@ func (s *Store) backupLocked(tag string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	list = s.backupNames()
-	for i := 40; i < len(list); i++ {
-		_ = os.Remove(filepath.Join(s.backupDir(), list[i]))
+	// 자동 백업 30개, 그 밖(수동·합치기 전 등)은 종류별 10개까지 보관한다.
+	kept := map[string]int{}
+	for _, n := range s.backupNames() {
+		t := ""
+		if m := reBak.FindStringSubmatch(n); m != nil {
+			t = m[1]
+		}
+		kept[t]++
+		if limit := map[bool]int{true: 30, false: 10}[t == ""]; kept[t] > limit {
+			_ = os.Remove(filepath.Join(s.backupDir(), n))
+		}
 	}
 	return name, nil
 }
@@ -363,7 +408,9 @@ func (s *Store) backups() []BackupInfo {
 			continue
 		}
 		info := BackupInfo{Name: n, Size: st.Size(), Cases: -1}
-		if b, err := os.ReadFile(p); err == nil {
+		if c, ok := s.bakCount[n]; ok {
+			info.Cases = c
+		} else if b, err := os.ReadFile(p); err == nil {
 			var d DB
 			if json.Unmarshal(b, &d) == nil {
 				info.Cases = 0
@@ -372,6 +419,10 @@ func (s *Store) backups() []BackupInfo {
 						info.Cases++
 					}
 				}
+				if s.bakCount == nil {
+					s.bakCount = map[string]int{}
+				}
+				s.bakCount[n] = info.Cases // 백업 파일은 바뀌지 않으므로 한 번만 센다
 			}
 		}
 		out = append(out, info)

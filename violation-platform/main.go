@@ -59,25 +59,48 @@ func main() {
 	}
 	instFile := filepath.Join(dir, "instance.json")
 
-	// 이미 실행 중이면 그 프로그램에 "창을 다시 열어 달라"고만 요청하고 끝낸다(자료 파일 동시 수정 방지).
-	// 응답 쪽을 믿고 무언가를 여는 일은 하지 않으므로, 가짜 instance.json 으로 다른 화면을 띄울 수 없다.
-	if b, err := os.ReadFile(instFile); err == nil {
-		var in instance
-		if json.Unmarshal(b, &in) == nil && in.Port > 0 && in.Secret != "" {
-			req, _ := http.NewRequest("POST", fmt.Sprintf("http://127.0.0.1:%d/api/reopen", in.Port), nil)
-			req.Header.Set("X-VBX-Secret", in.Secret)
-			c := &http.Client{Timeout: 3 * time.Second}
-			if res, err := c.Do(req); err == nil {
-				res.Body.Close()
-				if res.StatusCode == http.StatusNoContent {
-					return
-				}
-			}
-		}
+	// 먼저 포트를 열고 instance.json 을 "독점 생성"해 실행 잠금으로 쓴다.
+	// 이미 있으면: 떠 있는 프로그램에 창을 다시 열어 달라고 요청하고 끝낸다(자료 동시 수정 방지).
+	// 응답이 없으면 지난 실행이 비정상 종료된 흔적이므로 지우고 다시 시도한다.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		die(fmt.Errorf("내부 서버를 시작할 수 없습니다: %w", err))
 	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	srv := &Server{
+		token:   randHex(24),
+		secret:  randHex(24),
+		dataDir: dir,
+		host:    fmt.Sprintf("127.0.0.1:%d", port),
+		lookup:  &Lookup{dataDir: dir, tabs: map[string]string{}},
+		quit:    make(chan struct{}),
+	}
+	ib, _ := json.Marshal(instance{Port: port, Secret: srv.secret})
+	locked := false
+	for try := 0; try < 8 && !locked; try++ {
+		f, err := os.OpenFile(instFile, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			f.Write(ib)
+			f.Close()
+			locked = true
+			break
+		}
+		if askReopen(instFile) {
+			return
+		}
+		if try >= 2 { // 여러 번 물어도 답이 없으면 죽은 실행의 흔적
+			os.Remove(instFile)
+		}
+		time.Sleep(400 * time.Millisecond)
+	}
+	if !locked {
+		die(fmt.Errorf("이미 실행 중인 프로그램과 연결할 수 없습니다. 잠시 뒤 다시 실행해 주세요"))
+	}
+	defer os.Remove(instFile)
 
 	store, err := openStore(dir)
 	if err != nil {
+		os.Remove(instFile)
 		die(err)
 	}
 	store.mu.Lock()
@@ -85,26 +108,7 @@ func main() {
 		log.Println("자동 백업 실패:", err)
 	}
 	store.mu.Unlock()
-
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		die(fmt.Errorf("내부 서버를 시작할 수 없습니다: %w", err))
-	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	srv := &Server{
-		store:   store,
-		token:   randHex(24),
-		secret:  randHex(24),
-		dataDir: dir,
-		host:   fmt.Sprintf("127.0.0.1:%d", port),
-		lookup: &Lookup{dataDir: dir, tabs: map[string]string{}},
-		quit:   make(chan struct{}),
-	}
-	ib, _ := json.Marshal(instance{Port: port, Secret: srv.secret})
-	if err := os.WriteFile(instFile, ib, 0o600); err != nil {
-		log.Println("instance 기록 실패:", err)
-	}
-	defer os.Remove(instFile)
+	srv.store = store
 
 	hs := &http.Server{Handler: srv.handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
@@ -123,4 +127,24 @@ func main() {
 	<-srv.quit
 	srv.lookup.Close()
 	hs.Close()
+}
+
+// askReopen: 떠 있는 프로그램에 창을 다시 열어 달라고 요청한다. 응답 내용을 믿고 무언가를 여는 일은 없다.
+func askReopen(instFile string) bool {
+	b, err := os.ReadFile(instFile)
+	if err != nil {
+		return false
+	}
+	var in instance
+	if json.Unmarshal(b, &in) != nil || in.Port <= 0 || in.Secret == "" {
+		return false
+	}
+	req, _ := http.NewRequest("POST", fmt.Sprintf("http://127.0.0.1:%d/api/reopen", in.Port), nil)
+	req.Header.Set("X-VBX-Secret", in.Secret)
+	res, err := (&http.Client{Timeout: 4 * time.Second}).Do(req)
+	if err != nil {
+		return false
+	}
+	res.Body.Close()
+	return res.StatusCode == http.StatusNoContent
 }

@@ -159,6 +159,24 @@ func (l *Lookup) newTab(u string) (string, error) {
 	return t.ID, nil
 }
 
+func (l *Lookup) readPort() int {
+	b, err := os.ReadFile(filepath.Join(l.profile(), "DevToolsActivePort"))
+	if err != nil {
+		return 0
+	}
+	p, _ := strconv.Atoi(strings.TrimSpace(strings.SplitN(string(b), "\n", 2)[0]))
+	return p
+}
+
+func (l *Lookup) adopt() {
+	if p := l.readPort(); p > 0 {
+		l.port = p
+		if _, err := l.pages(); err != nil {
+			l.port = 0
+		}
+	}
+}
+
 func (l *Lookup) launch(first string) (string, error) {
 	b := findBrowser()
 	if b == "" {
@@ -178,14 +196,25 @@ func (l *Lookup) launch(first string) (string, error) {
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		time.Sleep(200 * time.Millisecond)
-		if b, err := os.ReadFile(portFile); err == nil {
-			if p, err := strconv.Atoi(strings.TrimSpace(strings.SplitN(string(b), "\n", 2)[0])); err == nil && p > 0 {
-				l.port = p
-				if pg, err := l.pages(); err == nil && len(pg) > 0 {
-					for id := range pg {
-						return id, nil
-					}
+		if p := l.readPort(); p > 0 {
+			l.port = p
+			var ts []target
+			if err := l.httpDo("GET", "/json/list", &ts); err != nil {
+				continue
+			}
+			// 첫 실행 안내 탭 등이 함께 떠도 우리가 연 주소의 탭을 고른다.
+			any := ""
+			for _, t := range ts {
+				if t.Type != "page" {
+					continue
 				}
+				if strings.HasPrefix(t.URL, first) {
+					return t.ID, nil
+				}
+				any = t.ID
+			}
+			if any != "" && time.Until(deadline) < 17*time.Second {
+				return any, nil
 			}
 		}
 	}
@@ -207,6 +236,9 @@ func (l *Lookup) Open(sites []siteReq) (bool, error) {
 		return false, nil
 	}
 	fresh := false
+	if l.port == 0 {
+		l.adopt() // 지난 실행이 비정상 종료돼 조회 브라우저만 남아 있는 경우
+	}
 	pg, err := l.pages()
 	if err != nil || len(pg) == 0 {
 		fresh = true

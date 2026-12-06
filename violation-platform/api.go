@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"mime"
 	"net/http"
 	"net/url"
@@ -30,14 +31,15 @@ type Server struct {
 	dataDir string
 	tkMu    sync.Mutex
 	tickets map[string]time.Time // 일회용 입장권(?t=)
-	host   string // 127.0.0.1:port
-	lookup *Lookup
-	quit   chan struct{}
+	host    string               // 127.0.0.1:port
+	lookup  *Lookup
+	quit    chan struct{}
 
-	hbMu     sync.Mutex
-	lastPing time.Time
-	byeAt    time.Time
-	seen     bool
+	hbMu    sync.Mutex
+	windows map[string]time.Time // 열려 있는 창 → 마지막 신호 시각
+	emptyAt time.Time            // 마지막 창이 닫힌 시각
+	grace   time.Time            // 이 시각까지는 종료하지 않음(새 창이 뜨는 중)
+	seen    bool
 }
 
 var allowedExt = map[string]bool{
@@ -148,6 +150,7 @@ func (s *Server) guard(next http.Handler) http.Handler {
 				http.Error(w, "forbidden", 403)
 				return
 			}
+			s.holdOpen(90 * time.Second)
 			if err := openAppWindow(s.dataDir, s.launchURL()); err != nil {
 				http.Error(w, err.Error(), 500)
 				return
@@ -243,11 +246,20 @@ func (s *Server) bulkCases(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n := 0
+	seq := map[string]int{} // 연도별 다음 번호(건마다 전체를 다시 훑지 않도록)
 	for _, c := range in.Cases {
 		if c == nil {
 			continue
 		}
 		c.ID = newID()
+		if c.MgmtNo == "" {
+			year := caseYear(c)
+			if _, ok := seq[year]; !ok {
+				seq[year] = s.store.maxMgmtNo(year)
+			}
+			seq[year]++
+			c.MgmtNo = fmt.Sprintf("%s-%04d", year, seq[year])
+		}
 		s.store.upsertLocked(c)
 		n++
 	}
@@ -490,32 +502,79 @@ func (s *Server) lookupType(w http.ResponseWriter, r *http.Request) {
 
 // ---- 수명 관리: 화면이 닫히면 프로그램도 종료 ----
 
+func winID(r *http.Request) string {
+	id := r.URL.Query().Get("w")
+	if !reID.MatchString(id) {
+		id = "default-window"
+	}
+	return id
+}
+
 func (s *Server) ping(w http.ResponseWriter, r *http.Request) {
 	s.hbMu.Lock()
-	s.lastPing, s.byeAt, s.seen = time.Now(), time.Time{}, true
+	if s.windows == nil {
+		s.windows = map[string]time.Time{}
+	}
+	s.windows[winID(r)] = time.Now()
+	s.seen = true
+	s.grace = time.Time{} // 창이 떴으니 유예 종료
 	s.hbMu.Unlock()
 	w.WriteHeader(204)
 }
 
 func (s *Server) bye(w http.ResponseWriter, r *http.Request) {
 	s.hbMu.Lock()
-	s.byeAt = time.Now()
+	delete(s.windows, winID(r))
+	if len(s.windows) == 0 {
+		s.emptyAt = time.Now()
+	}
 	s.hbMu.Unlock()
 	w.WriteHeader(204)
 }
 
+// holdOpen: 새 창을 띄우는 동안에는 종료하지 않는다.
+func (s *Server) holdOpen(d time.Duration) {
+	s.hbMu.Lock()
+	s.grace = time.Now().Add(d)
+	s.hbMu.Unlock()
+}
+
+// watch: 모든 창이 닫히면 몇 초 뒤 종료한다. 창이 하나라도 살아 있으면 계속 실행한다.
+// 인쇄 대화상자·절전 등으로 신호가 잠시 끊겨도 작업을 잃지 않도록 무응답 판정은 길게(45분) 잡는다.
 func (s *Server) watch() {
-	start := time.Now()
+	start, prev, lastBackup := time.Now(), time.Now(), time.Now()
 	for range time.Tick(time.Second) {
+		now := time.Now()
+		resumed := now.Sub(prev) > 10*time.Second // PC가 절전에서 깨어남
+		prev = now
 		s.hbMu.Lock()
-		seen, last, bye := s.seen, s.lastPing, s.byeAt
+		for id, t := range s.windows {
+			if resumed {
+				s.windows[id] = now
+			} else if now.Sub(t) > 45*time.Minute {
+				delete(s.windows, id)
+				if len(s.windows) == 0 {
+					s.emptyAt = now
+				}
+			}
+		}
+		if resumed && s.emptyAt.IsZero() == false {
+			s.emptyAt = now
+		}
+		quit := now.After(s.grace) && ((!s.seen && now.Sub(start) > 5*time.Minute) ||
+			(s.seen && len(s.windows) == 0 && now.Sub(s.emptyAt) > 5*time.Second))
 		s.hbMu.Unlock()
-		switch {
-		case !seen && time.Since(start) > 5*time.Minute,
-			seen && !bye.IsZero() && time.Since(bye) > 4*time.Second,
-			seen && time.Since(last) > 4*time.Minute:
+		if quit {
 			close(s.quit)
 			return
+		}
+		if now.Sub(lastBackup) > time.Hour { // 오래 켜 둔 PC를 위한 주기 백업(변경이 있을 때만 생김)
+			lastBackup = now
+			s.store.mu.Lock()
+			if _, err := s.store.backupLocked(""); err != nil {
+				log.Println("주기 백업 실패:", err)
+			}
+			s.store.mu.Unlock()
 		}
 	}
 }

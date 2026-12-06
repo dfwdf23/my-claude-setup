@@ -60,7 +60,7 @@ const DOCF = { type: 'order', docNo: '', owner: '', ownerAddr: '', address: '', 
 function fillDocFromCase(c) {
   Object.assign(DOCF, { caseId: c.id, owner: c.owner, ownerAddr: c.ownerAddr, address: fullAddr(c.address), desc: c.desc, area: c.area ? String(c.area) : '', structure: c.structure, use: c.use, articles: [...c.articles] });
   const last = [...c.fines].sort((a, b) => b.round - a.round)[0];
-  if (last) DOCF.amount = String(last.amount);
+  Object.assign(DOCF, { amount: last ? String(last.amount) : '', docNo: '', due: '' });
 }
 function docValues() {
   const f = DOCF, days = +f.period;
@@ -119,7 +119,7 @@ function viewDocs() {
   const printDoc = () => { $('#printArea').replaceChildren(buildPaper()); window.print(); };
   const copyDoc = async () => { const t = tpl(f.type), { map } = docValues(); try { await navigator.clipboard.writeText(`제목  ${fillTpl(t.title, map)}\n\n${fillTpl(t.body, map)}`); toast('제목과 본문을 복사했습니다 · 한글/온나라에 붙여 넣으세요'); } catch { toast('복사에 실패했습니다', true); } };
   const left = h('div', { class: 'card' }, h('div', { class: 'form' },
-    field('대상 건 (대장에서 불러오기)', [pick, h('datalist', { id: listId }, S.cases.slice(0, 3000).map(c => h('option', { value: caseLabel(c) })))], 'full'),
+    field('대상 건 (대장에서 불러오기)', [pick, h('datalist', { id: listId }, caseOptions())], 'full'),
     field('공문 종류', bind('type', sel(Object.entries(DOCS).map(([k, d]) => [k, d.name]), f.type)), 'full'),
     field('건축주(수신)', tin('owner', '홍길동')), field('문서번호', tin('docNo', '예) 12345')),
     field('건축주 주소', tin('ownerAddr'), 'full'),
@@ -135,7 +135,12 @@ function viewDocs() {
   redraw();
   return [header('공문 생성', '내용을 채우면 오른쪽에 공문이 바로 만들어집니다.', h('span', { class: 'sample-tag' }, '문안: 임시 샘플')), h('div', { class: 'docwrap' }, left, paperBox)];
 }
-const caseLabel = c => `${c.mgmtNo} | ${c.address} | ${c.owner || '-'}`;
+const caseLabel = c => { // 관리번호·지번·건축주가 모두 같은 건이 있으면 번호를 붙여 구분한다
+  const base = `${c.mgmtNo} | ${c.address} | ${c.owner || '-'}`;
+  const same = S.cases.filter(x => `${x.mgmtNo} | ${x.address} | ${x.owner || '-'}` === base);
+  return same.length > 1 ? `${base} #${same.indexOf(c) + 1}` : base;
+};
+const caseOptions = () => { const out = []; for (const c of S.cases.slice(0, 3000)) out.push(h('option', { value: caseLabel(c) })); return out; };
 
 // ───────── 이행강제금 계산(샘플) ─────────
 const CALC = { kind: 'a100', price: '', area: '', half: false, plus: '0', caseId: '' };
@@ -179,7 +184,7 @@ function viewCalc() {
         h('label', { class: 'f', style: 'justify-content:flex-end' }, h('span', { class: 'row', style: 'font-weight:500;color:var(--ink)' }, bind('half', h('input', { type: 'checkbox', checked: CALC.half, style: 'width:auto' }), el => el.checked), '감경 1/2 적용 (소규모 주거용 등)'))),
         h('p', { class: 'note warn', style: 'margin:16px 0 0' }, '이 산식은 임시 샘플입니다(제80조제1항제1호 유형만 반영). 조례 감경률, 제1항제2호(그 밖의 위반) 산정 등은 실제 기준을 받아 확정할 예정이므로, 지금 금액은 참고용으로만 쓰세요.')),
       h('div', { class: 'card' }, h('h3', {}, '산정 결과'), res, formula,
-        h('div', { style: 'margin-top:22px' }, field('이 금액을 부과 내역에 올릴 건', [pick, h('datalist', { id: 'calcCases' }, S.cases.slice(0, 3000).map(c => h('option', { value: caseLabel(c) })))])),
+        h('div', { style: 'margin-top:22px' }, field('이 금액을 부과 내역에 올릴 건', [pick, h('datalist', { id: 'calcCases' }, caseOptions())])),
         h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'btn pri', onclick: add }, '부과 내역에 추가'))))];
 }
 
@@ -194,6 +199,8 @@ function viewData() {
   api('GET', '/api/backups').then(drawBak).catch(fail);
   const summary = (f, r) => `■ ${f.name}${r.from ? ` (${r.from})` : ''}\n   새로 추가 ${r.added}건 · 최신본으로 갱신 ${r.updated}건 · 삭제 반영 ${r.deleted}건 · 변동 없음 ${r.skipped}건` + (r.invalid ? ` · 형식 오류로 제외 ${r.invalid}건` : '')
     + (r.updatedList.length ? `\n   갱신: ${r.updatedList.slice(0, 5).join(', ')}${r.updatedList.length > 5 ? ' 외' : ''}` : '')
+    + (r.lostList.length ? `\n   ⚠ 내 쪽에만 있던 처분 이력·부과 내역이 보낸 쪽 내용으로 바뀌는 건 ${r.lostList.length}건: ${r.lostList.slice(0, 5).join(', ')}${r.lostList.length > 5 ? ' 외' : ''}` : '')
+    + (r.dupNoList.length ? `\n   ⚠ 관리번호가 내 대장의 다른 건과 겹치는 건 ${r.dupNoList.length}건(합친 뒤 번호를 정리해 주세요): ${r.dupNoList.slice(0, 5).join(', ')}${r.dupNoList.length > 5 ? ' 외' : ''}` : '')
     + (r.deletedList.length ? `\n   ⚠ 내 대장에서 삭제되는 건: ${r.deletedList.slice(0, 5).join(', ')}${r.deletedList.length > 5 ? ' 외' : ''}` : '')
     + (r.suspected.length ? `\n   ⚠ 같은 지번이 이미 있어 중복이 의심되는 건 ${r.suspected.length}건: ${r.suspected.slice(0, 5).join(', ')}${r.suspected.length > 5 ? ' 외' : ''}` : '');
   const send = (f, dry) => { const fd = new FormData(); fd.append('file', f); return api('POST', '/api/import/bundle' + (dry ? '?dry=1' : ''), fd); };
@@ -227,18 +234,19 @@ function viewData() {
 function viewSettings() {
   const d = structuredClone(S.set);
   let tk = 'order';
+  const box = h('div', { oninput: () => { S.setDirty = true; } });
   const tin = (k, ph) => h('input', { type: 'text', value: d[k] ?? '', placeholder: ph || '', oninput: e => { d[k] = e.target.value; } });
   const sitesBox = h('div', {}), tplBox = h('div', {});
   const drawSites = () => sitesBox.replaceChildren(...d.sites.map((s, i) => h('div', { class: 'row', style: 'margin-bottom:8px;flex-wrap:nowrap' },
     h('input', { type: 'text', value: s.name, style: 'width:170px;flex:none', 'aria-label': '사이트 이름', oninput: e => { s.name = e.target.value; } }),
     h('input', { type: 'text', value: s.url, 'aria-label': '주소(URL)', oninput: e => { s.url = e.target.value; } }),
     h('input', { type: 'text', value: s.selector || '', style: 'width:190px;flex:none', placeholder: '입력칸 지정(선택)', 'aria-label': '입력칸 CSS 선택자', oninput: e => { s.selector = e.target.value; } }),
-    h('button', { class: 'btn sm danger', onclick: () => { d.sites.splice(i, 1); drawSites(); } }, '삭제'))),
+    h('button', { class: 'btn sm danger', onclick: () => { d.sites.splice(i, 1); S.setDirty = true; drawSites(); } }, '삭제'))),
     h('button', { class: 'btn sm', onclick: () => { d.sites.push({ key: 's' + uid().slice(0, 8), name: '', url: 'https://', selector: '' }); drawSites(); } }, '+ 사이트 추가'));
   const drawTpl = () => { const t = { title: DOCS[tk].title, body: DOCS[tk].body, ...(d.templates[tk] || {}) };
     const upd = (k, v) => { d.templates[tk] = { ...t, ...(d.templates[tk] || {}), [k]: v }; };
     tplBox.replaceChildren(h('div', { class: 'form' },
-      field('공문 종류', sel(Object.entries(DOCS).map(([k, x]) => [k, x.name]), tk, { oninput: e => { tk = e.target.value; drawTpl(); } })), h('div', { class: 'f', style: 'justify-content:flex-end' }, h('button', { class: 'btn sm', style: 'align-self:flex-start', onclick: () => { delete d.templates[tk]; drawTpl(); } }, '이 문안을 기본 샘플로 되돌리기')),
+      field('공문 종류', sel(Object.entries(DOCS).map(([k, x]) => [k, x.name]), tk, { oninput: e => { tk = e.target.value; drawTpl(); } })), h('div', { class: 'f', style: 'justify-content:flex-end' }, h('button', { class: 'btn sm', style: 'align-self:flex-start', onclick: () => { delete d.templates[tk]; S.setDirty = true; drawTpl(); } }, '이 문안을 기본 샘플로 되돌리기')),
       field('제목', h('input', { type: 'text', value: t.title, oninput: e => upd('title', e.target.value) }), 'full'),
       field('본문', h('textarea', { style: 'min-height:300px;font-family:inherit', oninput: e => upd('body', e.target.value) }, t.body), 'full')),
       h('p', { class: 'small muted' }, '자동으로 채워지는 칸: {{건축주}} {{건축주주소}} {{대지위치}} {{위반내용}} {{위반면적}} {{구조}} {{용도}} {{위반조항}} {{시행일자}} {{시정기간}} {{시정기한}} {{이행강제금액}} {{기관명}} {{기관장}} {{담당부서}} {{담당자}} {{연락처}} {{문서번호}}')); };
@@ -250,22 +258,23 @@ function viewSettings() {
     if (!d.sites.length) d.sites = structuredClone(DEF.sites);
     d.sites.forEach(s => { s.url = s.url.trim(); s.name = s.name.trim(); });
     d.soonDays = Math.min(60, Math.max(1, Math.round(+d.soonDays) || 7));
-    try { await api('PUT', '/api/settings', d); S.set = d; toast('설정을 저장했습니다'); render(); } catch (e) { fail(e); }
+    try { await api('PUT', '/api/settings', d); S.set = d; S.setDirty = false; toast('설정을 저장했습니다'); render(); } catch (e) { fail(e); }
   };
   return [header('설정', '기관 정보와 조회 사이트, 공문 문안을 관리합니다.', h('button', { class: 'btn pri', onclick: save }, '설정 저장')),
+    (box.append(
     h('div', { class: 'card', style: 'margin-bottom:16px' }, h('h3', {}, '기관 · 담당자'), h('div', { class: 'form' },
       field('기관명 (공문 머리)', tin('org', '○○시 ○○구')), field('발신명의', tin('head', '○○구청장')),
       field('부서', tin('dept', '건축과')), field('담당자', tin('officer')),
       field('전화', tin('tel', '02-000-0000')), field('기관 주소', tin('orgAddr')),
       field('시·군·구 (지번 앞에 자동으로 붙임)', tin('sigungu', '예) 서울특별시 ○○구')), field('기한 임박 기준(일)', h('input', { type: 'number', min: 1, max: 60, value: d.soonDays, oninput: e => { d.soonDays = e.target.value; } })))),
     h('div', { class: 'card', style: 'margin-bottom:16px' }, h('h3', {}, '민원 조회 사이트'), h('p', { class: 'small muted', style: 'margin-top:-4px' }, '주소에 {주소}를 넣으면 그 자리에 지번이 들어가 바로 검색됩니다. 업무망에서 접속 주소가 다르면 여기서 바꾸세요. “입력칸 지정”은 비워 두어도 됩니다(비우면 클릭해 둔 칸에 입력).'), sitesBox),
-    h('div', { class: 'card' }, h('h3', {}, '공문 문안', h('span', { class: 'sample-tag' }, '임시 샘플')), tplBox)];
+    h('div', { class: 'card' }, h('h3', {}, '공문 문안', h('span', { class: 'sample-tag' }, '임시 샘플')), tplBox)), box)];
 }
 
 // ───────── 엑셀 대장 가져오기 ─────────
 const IMPORT_FIELDS = [
   ['ownerAddr', '건축주 주소', ['건축주주소', '소유자주소', '위반자주소', '거주지']], ['mgmtNo', '관리번호', ['관리번호', '대장번호']], ['receivedDate', '접수(적발)일', ['접수일', '적발일', '발생일', '단속일', '일자']],
-  ['dueDate', '시정기한', ['시정기한', '기한']], ['address', '대지위치(지번)', ['대지위치', '위치', '소재지', '지번', '주소']], ['dong', '행정동', ['행정동', '법정동', '동명', '동']],
+  ['dueDate', '시정기한', ['시정기한', '기한']], ['address', '대지위치(지번)', ['대지위치', '위치', '소재지', '지번', '주소']], ['dong', '행정동', ['행정동', '법정동', '동명', '=동', '=읍면동']],
   ['owner', '건축주', ['건축주', '소유자', '위반자', '성명']], ['phone', '연락처', ['연락처', '전화']], ['vtype', '위반유형', ['위반유형', '유형', '위반종류', '위반구분']], ['desc', '위반내용', ['위반내용', '위반사항', '내용']],
   ['structure', '구조', ['구조']], ['use', '용도', ['용도']], ['area', '위반면적(㎡)', ['면적']], ['stage', '처리단계', ['처리단계', '단계', '진행상태', '상태', '처리']], ['officer', '담당자', ['담당']], ['memo', '비고', ['비고', '메모']],
 ];
@@ -286,24 +295,32 @@ async function importExcel() {
   try { const fd = new FormData(); fd.append('file', picked); data = await api('POST', '/api/import/xlsx', fd); } catch (e) { return fail(e); }
   const rows = (data.rows || []).map(r => r || []);
   let hi = 0, best = -1;
-  rows.slice(0, 15).forEach((r, i) => { const sc = r.filter(c => IMPORT_FIELDS.some(f => f[2].some(k => norm(c).includes(k)))).length; if (sc > best) { best = sc; hi = i; } });
+  rows.slice(0, 15).forEach((r, i) => { const sc = r.filter(c => IMPORT_FIELDS.some(f => f[2].some(k => k[0] === '=' ? norm(c) === k.slice(1) : norm(c).includes(k)))).length; if (sc > best) { best = sc; hi = i; } });
   if (!rows.length || best < 1) return toast('제목 줄(대지위치, 건축주 등)을 찾지 못했습니다. 첫 시트에 대장이 있는지 확인해 주세요.', true);
   const heads = rows[hi].map(x => String(x || '').trim()), map = {}, used = new Set();
-  for (const [key, , kws] of IMPORT_FIELDS) { outer: for (const kw of kws) for (let i = 0; i < heads.length; i++) if (!used.has(i) && norm(heads[i]).includes(kw)) { map[key] = i; used.add(i); break outer; } }
+  for (const [key, , kws] of IMPORT_FIELDS) { outer: for (const kw of kws) for (let i = 0; i < heads.length; i++) if (!used.has(i) && (kw[0] === '=' ? norm(heads[i]) === kw.slice(1) : norm(heads[i]).includes(kw))) { map[key] = i; used.add(i); break outer; } }
   const body = rows.slice(hi + 1).filter(r => r.some(c => String(c || '').trim()));
   const pv = h('div', { class: 'small muted', style: 'margin-top:10px' });
   const build = r => { const g = k => map[k] >= 0 && map[k] != null ? String(r[map[k]] ?? '').trim() : '';
     const stage = STAGES.find(s => norm(g('stage')).includes(norm(s))) || (/완료|철거|원상/.test(g('stage')) ? '시정완료' : /종결/.test(g('stage')) ? '종결' : '접수');
     return { ...blankCase(), mgmtNo: g('mgmtNo'), receivedDate: toDate(g('receivedDate')), dueDate: toDate(g('dueDate')), address: g('address'), dong: g('dong'), owner: g('owner'), ownerAddr: g('ownerAddr'), phone: g('phone'),
       vtype: g('vtype') || '기타', desc: g('desc'), structure: g('structure'), use: g('use'), area: parseFloat(g('area').replace(/[^\d.]/g, '')) || 0, stage, officer: g('officer'), memo: g('memo'), source: '기타' }; };
-  const drawPv = () => { const ok = body.filter(r => build(r).address).length; pv.textContent = `가져올 수 있는 건: ${ok.toLocaleString()}건` + (body.length - ok ? ` · 대지위치가 비어 제외되는 줄: ${body.length - ok}건` : '') + (body[0] ? `  |  첫 건 예시: ${build(body[0]).address || '(대지위치 없음)'} / ${build(body[0]).owner || '-'} / ${build(body[0]).receivedDate || '-'}` : ''); };
+  // 이미 대장에 있는 건(지번과 접수일이 같음)은 기본으로 제외해, 같은 파일을 두 번 가져와도 중복되지 않게 한다.
+  const have = new Set(S.cases.map(c => norm(c.address) + '|' + c.receivedDate));
+  const isDup = c => have.has(norm(c.address) + '|' + c.receivedDate);
+  const dupBox = h('input', { type: 'checkbox', style: 'width:auto', onchange: () => drawPv() });
+  const picked2 = () => body.map(build).filter(c => c.address && (dupBox.checked || !isDup(c)));
+  const drawPv = () => { const all = body.map(build), ok = all.filter(c => c.address), dup = ok.filter(isDup).length;
+    pv.textContent = `가져올 건: ${picked2().length.toLocaleString()}건` + (all.length - ok.length ? ` · 대지위치가 비어 제외되는 줄: ${all.length - ok.length}건` : '') + (dup ? ` · 이미 대장에 있어 보이는 건: ${dup}건` : '') + (all[0] ? `  |  첫 건 예시: ${all[0].address || '(대지위치 없음)'} / ${all[0].owner || '-'} / ${all[0].receivedDate || '-'}` : ''); };
   drawPv();
   const ok = await modal({ title: `열 확인 — ${picked.name}`, wide: true, body: h('div', {}, h('p', { style: 'margin-top:0' }, `“${data.sheet}” 시트의 ${hi + 1}번째 줄을 제목 줄로 인식했습니다. 항목별로 맞는 열인지 확인하고, 틀리면 바꿔 주세요.`),
-    h('div', { class: 'form', style: 'grid-template-columns:repeat(4,minmax(0,1fr))' }, IMPORT_FIELDS.map(([k, n]) => field(n, sel([['-1', '(가져오지 않음)'], ...heads.map((x, i) => [String(i), x || `(${i + 1}번째 열)`])], String(map[k] ?? -1), { oninput: e => { map[k] = +e.target.value; drawPv(); } }), '', k === 'address'))), pv),
+    h('div', { class: 'form', style: 'grid-template-columns:repeat(4,minmax(0,1fr))' }, IMPORT_FIELDS.map(([k, n]) => field(n, sel([['-1', '(가져오지 않음)'], ...heads.map((x, i) => [String(i), x || `(${i + 1}번째 열)`])], String(map[k] ?? -1), { oninput: e => { map[k] = +e.target.value; drawPv(); } }), '', k === 'address'))),
+    h('label', { class: 'row small', style: 'margin-top:12px;font-weight:600' }, dupBox, '이미 대장에 있어 보이는 건(지번·접수일 동일)도 다시 가져오기'), pv),
     buttons: [{ label: '취소', value: false }, { label: '가져오기', cls: 'pri', value: true }] });
   if (!ok) return;
-  const cases = body.map(build).filter(c => c.address);
-  if (!cases.length) return toast('가져올 건이 없습니다. 대지위치 열을 확인해 주세요.', true);
+  const cases = picked2();
+  if (!cases.length) return toast('새로 가져올 건이 없습니다(대지위치가 비었거나 이미 대장에 있습니다).', true);
+  toast(`${cases.length.toLocaleString()}건을 가져오는 중입니다…`);
   try { const r = await api('POST', '/api/cases/bulk', { cases }); S.cases = r.cases; toast(`${r.added.toLocaleString()}건을 가져왔습니다`); go('ledger'); } catch (e) { fail(e); }
 }
 
@@ -311,8 +328,10 @@ async function importExcel() {
 (async () => {
   try { await load(); render(); }
   catch (e) { $('#main').replaceChildren(h('div', { class: 'card empty' }, h('b', {}, '자료를 불러오지 못했습니다'), e.message)); return; }
-  const ping = () => fetch('/api/ping', { method: 'POST', headers: { 'X-VBX': '1' } }).catch(() => {});
-  ping(); setInterval(ping, 10000);
-  addEventListener('pagehide', () => { fetch('/api/bye', { method: 'POST', headers: { 'X-VBX': '1' }, keepalive: true }).catch(() => {}); });
-  addEventListener('beforeunload', e => { if (D && D.dirty) { e.preventDefault(); e.returnValue = ''; } });
+  const wid = uid(); // 창마다 고유 번호: 창이 여러 개여도 마지막 창이 닫힐 때만 프로그램이 끝난다
+  const ping = () => fetch('/api/ping?w=' + wid, { method: 'POST', headers: { 'X-VBX': '1' } }).catch(() => {});
+  ping(); setInterval(ping, 5000);
+  addEventListener('pagehide', () => { fetch('/api/bye?w=' + wid, { method: 'POST', headers: { 'X-VBX': '1' }, keepalive: true }).catch(() => {}); });
+  addEventListener('pageshow', e => { if (e.persisted) ping(); });
+  addEventListener('beforeunload', e => { if ((D && D.dirty) || S.setDirty) { e.preventDefault(); e.returnValue = ''; } });
 })();

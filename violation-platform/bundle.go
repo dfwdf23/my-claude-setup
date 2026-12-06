@@ -2,7 +2,6 @@ package main
 
 import (
 	"archive/zip"
-	"bytes"
 	"encoding/json"
 	"io"
 	"mime"
@@ -31,47 +30,45 @@ func (s *Server) exportBundle(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, 1<<16, &in) {
 		return
 	}
+	// 잠금은 목록을 떠 두는 동안만 잡고, 파일은 메모리에 쌓지 않고 바로 흘려보낸다.
 	s.store.mu.Lock()
-	defer s.store.mu.Unlock()
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
 	meta := bundleMeta{Format: "vbx-bundle", Version: 1, ExportedAt: nowStamp(), ExportedBy: in.By, Cases: s.store.db.Cases}
 	if meta.Cases == nil {
 		meta.Cases = []*Case{}
 	}
-	f, _ := zw.Create("vbx.json")
-	if err := json.NewEncoder(f).Encode(&meta); err != nil {
-		fail(w, 500, err.Error())
-		return
-	}
+	mb, err := json.Marshal(&meta)
+	type item struct{ name, path string }
+	var items []item
 	for _, c := range s.store.db.Cases {
 		for _, a := range c.Attachments {
-			p, err := s.store.attPath(c.ID, a.File)
-			if err != nil {
-				continue
-			}
-			src, err := os.Open(p)
-			if err != nil {
-				continue
-			}
-			dst, err := zw.Create("attachments/" + c.ID + "/" + a.File)
-			if err == nil {
-				_, err = io.Copy(dst, src)
-			}
-			src.Close()
-			if err != nil {
-				fail(w, 500, "내보내기 실패: "+err.Error())
-				return
+			if p, err := s.store.attPath(c.ID, a.File); err == nil {
+				items = append(items, item{"attachments/" + c.ID + "/" + a.File, p})
 			}
 		}
 	}
-	if err := zw.Close(); err != nil {
+	s.store.mu.Unlock()
+	if err != nil {
 		fail(w, 500, err.Error())
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": attachmentName("위반건축물_내보내기", "vbx")}))
-	w.Write(buf.Bytes())
+	zw := zip.NewWriter(w)
+	if f, err := zw.Create("vbx.json"); err == nil {
+		f.Write(mb)
+	}
+	for _, it := range items {
+		src, err := os.Open(it.path)
+		if err != nil {
+			continue
+		}
+		// 사진·문서는 이미 압축돼 있어 다시 압축하지 않는다(속도).
+		if dst, err := zw.CreateHeader(&zip.FileHeader{Name: it.name, Method: zip.Store}); err == nil {
+			io.Copy(dst, src)
+		}
+		src.Close()
+	}
+	zw.Close()
 }
 
 type mergeReport struct {
@@ -84,6 +81,8 @@ type mergeReport struct {
 	Suspected   []string `json:"suspected"`
 	UpdatedList []string `json:"updatedList"`
 	DeletedList []string `json:"deletedList"`
+	LostList    []string `json:"lostList"`  // 갱신하면 내 쪽에만 있던 이력·부과 내역이 사라지는 건
+	DupNoList   []string `json:"dupNoList"` // 관리번호가 다른 건과 겹치는 건
 	Applied     bool     `json:"applied"`
 }
 
@@ -107,10 +106,10 @@ func validStamp(ts string) bool {
 // importBundle: ?dry=1 이면 무엇이 바뀌는지만 계산해 돌려주고, 아니면 실제로 합친다.
 func (s *Server) importBundle(w http.ResponseWriter, r *http.Request) {
 	dry := r.URL.Query().Get("dry") == "1"
-	r.Body = http.MaxBytesReader(w, r.Body, 2<<30)
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<30)
 	up, _, err := r.FormFile("file")
 	if err != nil {
-		fail(w, 400, "파일을 읽을 수 없습니다")
+		fail(w, 400, "파일을 읽을 수 없습니다(최대 4GB)")
 		return
 	}
 	defer up.Close()
@@ -163,7 +162,13 @@ func (s *Server) importBundle(w http.ResponseWriter, r *http.Request) {
 
 	s.store.mu.Lock()
 	defer s.store.mu.Unlock()
-	rep := mergeReport{From: meta.ExportedBy, Suspected: []string{}, UpdatedList: []string{}, DeletedList: []string{}}
+	rep := mergeReport{From: meta.ExportedBy, Suspected: []string{}, UpdatedList: []string{}, DeletedList: []string{}, LostList: []string{}, DupNoList: []string{}}
+	byNo := map[string]string{}
+	for _, c := range s.store.liveCases() {
+		if c.MgmtNo != "" {
+			byNo[c.MgmtNo] = c.ID
+		}
+	}
 	if len([]rune(rep.From)) > 60 {
 		rep.From = string([]rune(rep.From)[:60])
 	}
@@ -223,10 +228,45 @@ func (s *Server) importBundle(w http.ResponseWriter, r *http.Request) {
 					rep.Suspected = append(rep.Suspected, in.Address)
 				}
 			}
+			if other, ok := byNo[in.MgmtNo]; ok && other != in.ID {
+				rep.DupNoList = append(rep.DupNoList, label(in))
+			}
 			rep.Added++
 		} else {
 			rep.Updated++
 			rep.UpdatedList = append(rep.UpdatedList, label(old))
+			// 첨부는 잃지 않도록 양쪽 것을 합친다.
+			have := map[string]bool{}
+			for _, a := range in.Attachments {
+				have[a.ID] = true
+			}
+			for _, a := range old.Attachments {
+				if !have[a.ID] {
+					in.Attachments = append(in.Attachments, a)
+				}
+			}
+			// 이력·부과 내역은 보낸 쪽 것으로 바뀐다. 내 쪽에만 있던 것이 있으면 미리 알린다.
+			hs, fs := map[string]bool{}, map[string]bool{}
+			for _, x := range in.History {
+				hs[x.ID] = true
+			}
+			for _, x := range in.Fines {
+				fs[x.ID] = true
+			}
+			lost := 0
+			for _, x := range old.History {
+				if !hs[x.ID] {
+					lost++
+				}
+			}
+			for _, x := range old.Fines {
+				if !fs[x.ID] {
+					lost++
+				}
+			}
+			if lost > 0 {
+				rep.LostList = append(rep.LostList, label(old))
+			}
 		}
 		ops = append(ops, op{in, old})
 	}
@@ -254,7 +294,11 @@ func (s *Server) importBundle(w http.ResponseWriter, r *http.Request) {
 			if _, err := os.Stat(p); err == nil {
 				continue
 			}
-			if err := extract(files["attachments/"+o.in.ID+"/"+a.File], p); err != nil {
+			zf := files["attachments/"+o.in.ID+"/"+a.File]
+			if zf == nil {
+				continue
+			}
+			if err := extract(zf, p); err != nil {
 				for _, c := range created {
 					os.Remove(c)
 				}

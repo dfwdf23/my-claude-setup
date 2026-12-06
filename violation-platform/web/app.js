@@ -6,6 +6,11 @@ function h(tag, attrs, ...kids) {
   for (const [k, v] of Object.entries(attrs || {})) {
     if (v == null || v === false) continue;
     if (k === 'class') e.className = v;
+    else if (k === 'onclick') e.addEventListener('click', ev => {
+      if (e._busy) return; // 저장이 끝나기 전 연타로 같은 일이 두 번 실행되지 않게
+      const r = v(ev);
+      if (r && typeof r.then === 'function') { e._busy = true; r.finally(() => { e._busy = false; }); }
+    });
     else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
     else if (k === 'value' || k === 'checked' || k === 'disabled' || k === 'selected' || k === 'hidden') e[k] = v;
     else e.setAttribute(k, v === true ? '' : v);
@@ -222,7 +227,13 @@ const IC = {
   set: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8m9 5.500v-3l-2.300-.500a7 7 0 0 0-.800-1.800l1.300-2-2.100-2.100-2 1.300a7 7 0 0 0-1.800-.800L12.800 2h-3l-.500 2.600a7 7 0 0 0-1.800.800l-2-1.300-2.100 2.100 1.300 2a7 7 0 0 0-.800 1.800L1.500 10.500v3l2.400.500c.200.600.500 1.200.800 1.800l-1.300 2 2.100 2.100 2-1.300c.600.300 1.200.600 1.800.800l.500 2.600h3l.500-2.600c.600-.200 1.200-.500 1.800-.800l2 1.300 2.100-2.100-1.300-2c.300-.600.600-1.200.800-1.800z',
 };
 const VIEWS = [['dash', '대시보드'], ['ledger', '위반건축물 대장'], ['lookup', '민원 지번 조회'], ['docs', '공문 생성'], ['calc', '이행강제금 계산'], ['data', '자료 합치기·백업'], ['set', '설정']];
-function go(view) { S.view = view; render(); $('#main').scrollTop = 0; }
+async function go(view) {
+  if (S.setDirty && view !== S.view) {
+    if (!(await confirmBox('설정을 저장하지 않고 나갈까요?', '바꾼 설정(공문 문안 포함)이 저장되지 않았습니다.', '저장 안 함', true))) return;
+    S.setDirty = false;
+  }
+  S.view = view; render(); $('#main').scrollTop = 0;
+}
 function render() {
   const alerts = S.cases.filter(c => ['over', 'soon'].includes(dueState(c))).length;
   $('#nav').replaceChildren(...VIEWS.map(([k, name]) => {
