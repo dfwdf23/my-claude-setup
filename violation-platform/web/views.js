@@ -258,6 +258,8 @@ function viewSettings() {
     if (!d.sites.length) d.sites = structuredClone(DEF.sites);
     d.sites.forEach(s => { s.url = s.url.trim(); s.name = s.name.trim(); });
     d.soonDays = Math.min(60, Math.max(1, Math.round(+d.soonDays) || 7));
+    d.ai.url = (d.ai.url || '').trim() || DEF.ai.url; d.ai.model = (d.ai.model || '').trim();
+    if (d.ai.enabled && !/^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?\/?$/.test(d.ai.url)) return toast('로컬 AI 주소는 이 컴퓨터(http://127.0.0.1:포트)만 쓸 수 있습니다', true);
     try { await api('PUT', '/api/settings', d); S.set = d; S.setDirty = false; toast('설정을 저장했습니다'); render(); } catch (e) { fail(e); }
   };
   return [header('설정', '기관 정보와 조회 사이트, 공문 문안을 관리합니다.', h('button', { class: 'btn pri', onclick: save }, '설정 저장')),
@@ -268,6 +270,14 @@ function viewSettings() {
       field('전화', tin('tel', '02-000-0000')), field('기관 주소', tin('orgAddr')),
       field('시·군·구 (지번 앞에 자동으로 붙임)', tin('sigungu', '예) 서울특별시 ○○구')), field('기한 임박 기준(일)', h('input', { type: 'number', min: 1, max: 60, value: d.soonDays, oninput: e => { d.soonDays = e.target.value; } })))),
     h('div', { class: 'card', style: 'margin-bottom:16px' }, h('h3', {}, '민원 조회 사이트'), h('p', { class: 'small muted', style: 'margin-top:-4px' }, '주소에 {주소}를 넣으면 그 자리에 지번이 들어가 바로 검색됩니다. 업무망에서 접속 주소가 다르면 여기서 바꾸세요. “입력칸 지정”은 비워 두어도 됩니다(비우면 클릭해 둔 칸에 입력).'), sitesBox),
+    h('div', { class: 'card', style: 'margin-bottom:16px' }, h('h3', {}, '로컬 AI (선택)'),
+      h('p', { class: 'small muted', style: 'margin-top:-4px' }, '“폴더에서 가져오기”에서 문서를 한 번 더 읽어 빈칸을 채우는 데 씁니다. 이 PC에 설치된 Ollama에만 연결하며, 주소가 내 컴퓨터(127.0.0.1)가 아니면 프로그램이 연결을 거부합니다. 문서 내용은 외부로 나가지 않습니다. 켜지 않아도 규칙 기반 읽기는 그대로 동작합니다.'),
+      h('div', { class: 'form' },
+        h('label', { class: 'f full' }, h('span', { class: 'row', style: 'font-weight:600;color:var(--ink)' }, h('input', { type: 'checkbox', style: 'width:auto', checked: !!d.ai.enabled, onchange: e => { d.ai.enabled = e.target.checked; S.setDirty = true; } }), '로컬 AI 사용')),
+        field('AI 주소 (이 컴퓨터만 가능)', h('input', { type: 'text', value: d.ai.url, oninput: e => { d.ai.url = e.target.value; } })),
+        field('모델 이름', h('input', { type: 'text', value: d.ai.model, placeholder: '예) gemma3:4b', oninput: e => { d.ai.model = e.target.value; } }))),
+      h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'btn sm', onclick: async () => { try { const r = await api('POST', '/api/ai/status', { url: d.ai.url }); toast(r.ok ? (r.models.length ? '연결됨 · 설치된 모델: ' + r.models.slice(0, 6).join(', ') : '연결됨 · 설치된 모델이 없습니다') : '이 PC에서 Ollama를 찾지 못했습니다. 설치·실행 여부를 확인해 주세요.', !r.ok); } catch (e) { fail(e); } } }, '연결 확인')),
+      h('p', { class: 'note warn', style: 'margin:12px 0 0' }, 'AI 프로그램(Ollama)과 모델 파일(수 GB)은 이 프로그램에 들어 있지 않습니다. 기관 전산 담당자의 승인을 받아 PC에 따로 설치해야 하며, 일반 사무용 PC에서는 건당 수십 초가 걸릴 수 있습니다.')),
     h('div', { class: 'card' }, h('h3', {}, '공문 문안', h('span', { class: 'sample-tag' }, '임시 샘플')), tplBox)), box)];
 }
 

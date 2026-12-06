@@ -184,6 +184,7 @@ const DEF = {
     { key: 'eais', name: '건축물대장(세움터)', url: 'https://www.eais.go.kr/', selector: '' },
   ],
   templates: {},
+  ai: { enabled: false, url: 'http://127.0.0.1:11434', model: '' },
 };
 
 // ───────── 상태 ─────────
@@ -210,6 +211,7 @@ async function load() {
   S.set = { ...structuredClone(DEF), ...saved };
   if (!Array.isArray(S.set.sites) || !S.set.sites.length) S.set.sites = structuredClone(DEF.sites);
   if (!S.set.templates || typeof S.set.templates !== 'object') S.set.templates = {};
+  S.set.ai = { ...DEF.ai, ...(S.set.ai && typeof S.set.ai === 'object' ? S.set.ai : {}) };
 }
 async function saveCase(c) {
   const out = await api('PUT', '/api/cases/' + c.id, c);
@@ -280,7 +282,7 @@ function viewDash() {
   const years = []; for (let y = +yr - 5; y <= +yr; y++) years.push([String(y), S.cases.filter(c => (c.receivedDate || '').startsWith(y)).length]);
   if (!S.cases.length) return [header('대시보드', '오늘 처리할 일과 전체 현황을 한눈에 봅니다.'),
     h('div', { class: 'card empty' }, h('b', {}, '아직 등록된 위반건축물이 없습니다'), '첫 건을 직접 등록하거나, 쓰시던 엑셀 대장을 한 번에 가져오세요.', h('div', { class: 'row', style: 'justify-content:center;margin-top:14px' },
-      h('button', { class: 'btn pri', onclick: () => openDrawer(null) }, '+ 신규 등록'), h('button', { class: 'btn', onclick: () => importExcel() }, '엑셀 대장 가져오기')))];
+      h('button', { class: 'btn pri', onclick: () => openDrawer(null) }, '+ 신규 등록'), h('button', { class: 'btn', onclick: () => importExcel() }, '엑셀 대장 가져오기'), h('button', { class: 'btn', onclick: () => importFolder() }, '폴더에서 가져오기')))];
   return [
     h('div', { class: 'head' }, h('div', {}, h('p', { class: 'muted', style: 'margin:0 0 6px;font-weight:600;font-size:14px' }, `${korDate(today())} · ${S.set.org} ${S.set.dept}`),
       h('h1', { class: 'hero' }, over.length || soon.length ? ['기한이 지난 건 ', h('em', {}, `${over.length}건`), ', 임박한 건 ', h('em', { class: 'w' }, `${soon.length}건`), '이 있어요'] : ['기한을 넘기거나 임박한 건이 ', h('em', { class: 'g' }, '없어요')])),
@@ -342,6 +344,7 @@ function viewLedger() {
   draw();
   return [
     header('위반건축물 대장', '검색하고, 눌러서 바로 수정합니다.',
+      h('button', { class: 'btn', onclick: () => importFolder() }, '폴더에서 가져오기'),
       h('button', { class: 'btn', onclick: () => importExcel() }, '엑셀 가져오기'),
       h('button', { class: 'btn', onclick: async () => { const ids = filtered().map(c => c.id); if (!ids.length) return toast('내려받을 건이 없습니다', true); try { const n = await download('/api/export/xlsx', { ids, title: `${S.set.org} 위반건축물 관리대장` }, '위반건축물_대장.xlsx'); toast(`엑셀 저장: ${n} (${ids.length}건)`); } catch (e) { fail(e); } } }, '엑셀 정리표 다운로드'),
       h('button', { class: 'btn pri', onclick: () => openDrawer(null) }, '+ 신규 등록')),
