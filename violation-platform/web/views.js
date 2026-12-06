@@ -94,7 +94,10 @@ function viewDocs() {
     dueInput.value = due; dueInput.disabled = !!+f.period;
     dueLabel.textContent = DOCS[f.type].dueLabel;
     amountField.hidden = !['notice', 'levy'].includes(f.type);
-    paperBox.replaceChildren(buildPaper());
+    const paper = buildPaper(); paperBox.replaceChildren(paper);
+    // 미리보기 영역 너비에 맞춰 A4 용지를 축소해 한눈에 보이게 한다(인쇄는 항상 실제 크기).
+    const fit = () => { if (paperBox.clientWidth) paper.style.zoom = Math.min(1, (paperBox.clientWidth - 56) / paper.offsetWidth * (+paper.style.zoom || 1)).toFixed(3); };
+    paper.style.zoom = 1; requestAnimationFrame(() => { paper.style.zoom = 1; fit(); });
   }
   const bind = (k, el) => { el.addEventListener('input', () => { f[k] = el.value; redraw(); }); return el; };
   const tin = (k, ph) => bind(k, h('input', { type: 'text', value: f[k], placeholder: ph || '' }));

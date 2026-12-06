@@ -264,21 +264,23 @@ function viewDash() {
   const over = S.cases.filter(c => dueState(c) === 'over'), soon = S.cases.filter(c => dueState(c) === 'soon');
   const unpaidSum = S.cases.reduce((a, c) => a + unpaid(c), 0);
   const tile = (k, v, unit, cls, f) => h('div', { class: 'card tile ' + (cls || ''), tabindex: 0, role: 'button', onclick: () => { S.filter = { q: '', stage: '', vtype: '', dong: '', year: '', due: '', ...f }; go('ledger'); },
-    onkeydown: e => { if (e.key === 'Enter') e.currentTarget.click(); } }, h('div', { class: 'k' }, k), h('div', { class: 'v num' }, v, h('small', {}, unit)));
+    onkeydown: e => { if (e.key === 'Enter') e.currentTarget.click(); } }, h('div', { class: 'k' }, k), h('div', { class: 'v num' + (String(v).length > 6 ? ' long' : '') }, v, h('small', {}, unit)));
   const need = [...over, ...soon].sort((a, b) => a.dueDate.localeCompare(b.dueDate)).slice(0, 12);
   const years = []; for (let y = +yr - 5; y <= +yr; y++) years.push([String(y), S.cases.filter(c => (c.receivedDate || '').startsWith(y)).length]);
   if (!S.cases.length) return [header('대시보드', '오늘 처리할 일과 전체 현황을 한눈에 봅니다.'),
     h('div', { class: 'card empty' }, h('b', {}, '아직 등록된 위반건축물이 없습니다'), '첫 건을 직접 등록하거나, 쓰시던 엑셀 대장을 한 번에 가져오세요.', h('div', { class: 'row', style: 'justify-content:center;margin-top:14px' },
       h('button', { class: 'btn pri', onclick: () => openDrawer(null) }, '+ 신규 등록'), h('button', { class: 'btn', onclick: () => importExcel() }, '엑셀 대장 가져오기')))];
   return [
-    header('대시보드', `${korDate(today())} 기준 · 오늘 처리할 일과 전체 현황`, h('button', { class: 'btn pri', onclick: () => openDrawer(null) }, '+ 신규 등록')),
+    h('div', { class: 'head' }, h('div', {}, h('p', { class: 'muted', style: 'margin:0 0 6px;font-weight:600;font-size:14px' }, `${korDate(today())} · ${S.set.org} ${S.set.dept}`),
+      h('h1', { class: 'hero' }, over.length || soon.length ? ['기한이 지난 건 ', h('em', {}, `${over.length}건`), ', 임박한 건 ', h('em', { class: 'w' }, `${soon.length}건`), '이 있어요'] : ['기한을 넘기거나 임박한 건이 ', h('em', { class: 'g' }, '없어요')])),
+      h('div', { class: 'sp' }), h('button', { class: 'btn pri', onclick: () => openDrawer(null) }, '+ 신규 등록')),
     h('div', { class: 'grid g6', style: 'margin-bottom:16px' },
       tile('진행 중', open.length, '건', '', { due: 'open' }), tile('기한 경과', over.length, '건', over.length ? 'bad' : '', { due: 'over' }),
       tile(`기한 임박(${+S.set.soonDays || 7}일 이내)`, soon.length, '건', soon.length ? 'warn' : '', { due: 'soon' }),
       tile(`${yr}년 접수`, S.cases.filter(c => (c.receivedDate || '').startsWith(yr)).length, '건', '', { year: yr }),
       tile('시정완료·종결', S.cases.length - open.length, '건', '', { due: 'closed' }), tile('미납 이행강제금', won(unpaidSum), '원', '', { due: 'unpaid' })),
     h('div', { class: 'grid g2', style: 'margin-bottom:16px' },
-      h('div', { class: 'card' }, h('h3', {}, '기한 알림 — 먼저 처리할 건'), need.length ? h('div', { class: 'alist' }, need.map(c =>
+      h('div', { class: 'card' }, h('h3', {}, '먼저 처리할 건'), need.length ? h('div', { class: 'alist' }, need.map(c =>
         h('button', { onclick: () => openDrawer(c.id) }, h('span', { class: 'chip ' + stageCls(c.stage) }, c.stage), h('span', { class: 'a1' }, c.address || '(주소 없음)', h('span', { class: 'muted' }, ' · ' + (c.owner || '-'))), h('span', { class: 'small muted num' }, c.dueDate), ddayEl(c))))
         : h('div', { class: 'muted small' }, '기한이 지났거나 임박한 건이 없습니다.')),
       h('div', { class: 'card' }, h('h3', {}, '처리단계별 건수'), bars(STAGES.map(s => [s, S.cases.filter(c => c.stage === s).length]).filter(p => p[1])))),
