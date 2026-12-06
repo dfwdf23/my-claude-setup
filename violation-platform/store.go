@@ -1,0 +1,350 @@
+package main
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+type Fine struct {
+	ID       string `json:"id"`
+	Round    int    `json:"round"`
+	Date     string `json:"date"`
+	Amount   int64  `json:"amount"`
+	Paid     bool   `json:"paid"`
+	PaidDate string `json:"paidDate"`
+	Note     string `json:"note"`
+}
+
+type HistoryItem struct {
+	ID   string `json:"id"`
+	Date string `json:"date"`
+	Kind string `json:"kind"`
+	Note string `json:"note"`
+}
+
+type Attachment struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	File    string `json:"file"`
+	Size    int64  `json:"size"`
+	AddedAt string `json:"addedAt"`
+}
+
+type Case struct {
+	ID             string        `json:"id"`
+	MgmtNo         string        `json:"mgmtNo"`
+	ReceivedDate   string        `json:"receivedDate"`
+	Source         string        `json:"source"`
+	Address        string        `json:"address"`
+	Dong           string        `json:"dong"`
+	Owner          string        `json:"owner"`
+	OwnerAddr      string        `json:"ownerAddr"`
+	Phone          string        `json:"phone"`
+	VType          string        `json:"vtype"`
+	Desc           string        `json:"desc"`
+	Articles       []string      `json:"articles"`
+	Structure      string        `json:"structure"`
+	Use            string        `json:"use"`
+	Area           float64       `json:"area"`
+	Stage          string        `json:"stage"`
+	DueDate        string        `json:"dueDate"`
+	RegisterMarked bool          `json:"registerMarked"`
+	Officer        string        `json:"officer"`
+	Memo           string        `json:"memo"`
+	History        []HistoryItem `json:"history"`
+	Fines          []Fine        `json:"fines"`
+	Attachments    []Attachment  `json:"attachments"`
+	CreatedAt      string        `json:"createdAt"`
+	UpdatedAt      string        `json:"updatedAt"`
+	Deleted        bool          `json:"deleted,omitempty"`
+}
+
+type DB struct {
+	Version  int             `json:"version"`
+	Cases    []*Case         `json:"cases"`
+	Settings json.RawMessage `json:"settings"`
+}
+
+type Store struct {
+	mu  sync.Mutex
+	dir string
+	db  DB
+}
+
+var (
+	reID   = regexp.MustCompile(`^[A-Za-z0-9-]{8,64}$`)
+	reFile = regexp.MustCompile(`^[A-Za-z0-9]{8,64}\.[A-Za-z0-9]{1,8}$`)
+	reBak  = regexp.MustCompile(`^db-\d{8}-\d{6}(-[a-z]+)?\.json$`)
+)
+
+func nowStamp() string { return time.Now().UTC().Format(time.RFC3339) }
+
+func newID() string {
+	b := make([]byte, 12)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b)
+}
+
+func (s *Store) dbPath() string     { return filepath.Join(s.dir, "db.json") }
+func (s *Store) attDir() string     { return filepath.Join(s.dir, "attachments") }
+func (s *Store) backupDir() string  { return filepath.Join(s.dir, "backups") }
+func (s *Store) attPath(caseID, file string) (string, error) {
+	if !reID.MatchString(caseID) || !reFile.MatchString(file) {
+		return "", errors.New("잘못된 첨부 경로")
+	}
+	return filepath.Join(s.attDir(), caseID, file), nil
+}
+
+func openStore(dir string) (*Store, error) {
+	s := &Store{dir: dir}
+	for _, d := range []string{dir, s.attDir(), s.backupDir()} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return nil, err
+		}
+	}
+	b, err := os.ReadFile(s.dbPath())
+	if errors.Is(err, os.ErrNotExist) {
+		s.db = DB{Version: 1}
+		return s, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(b, &s.db); err != nil {
+		// 손상된 파일은 덮어쓰지 않고 보존한다.
+		bad := filepath.Join(dir, "db-damaged-"+time.Now().Format("20060102-150405")+".json")
+		_ = os.WriteFile(bad, b, 0o600)
+		return nil, fmt.Errorf("자료 파일(db.json)을 읽을 수 없습니다. 손상본을 %s 로 보존했습니다. backups 폴더의 최근 백업을 db.json으로 복사해 복구하세요: %w", filepath.Base(bad), err)
+	}
+	for _, c := range s.db.Cases {
+		normalize(c)
+	}
+	return s, nil
+}
+
+func normalize(c *Case) {
+	if c.Articles == nil {
+		c.Articles = []string{}
+	}
+	if c.History == nil {
+		c.History = []HistoryItem{}
+	}
+	if c.Fines == nil {
+		c.Fines = []Fine{}
+	}
+	if c.Attachments == nil {
+		c.Attachments = []Attachment{}
+	}
+}
+
+// save: 호출자가 mu 를 잡고 있어야 한다. 임시 파일에 쓴 뒤 교체(원자적).
+func (s *Store) save() error {
+	b, err := json.Marshal(&s.db)
+	if err != nil {
+		return err
+	}
+	tmp := s.dbPath() + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.dbPath())
+}
+
+func (s *Store) find(id string) *Case {
+	for _, c := range s.db.Cases {
+		if c.ID == id {
+			return c
+		}
+	}
+	return nil
+}
+
+func (s *Store) nextMgmtNo(year string) string {
+	max := 0
+	for _, c := range s.db.Cases {
+		if strings.HasPrefix(c.MgmtNo, year+"-") {
+			var n int
+			if _, err := fmt.Sscanf(c.MgmtNo[len(year)+1:], "%d", &n); err == nil && n > max {
+				max = n
+			}
+		}
+	}
+	return fmt.Sprintf("%s-%04d", year, max+1)
+}
+
+// upsert: 첨부 목록은 서버가 관리하므로 클라이언트 값은 무시한다.
+func (s *Store) upsertLocked(in *Case) *Case {
+	normalize(in)
+	now := nowStamp()
+	old := s.find(in.ID)
+	in.UpdatedAt = now
+	in.Deleted = false
+	if old != nil && !old.Deleted {
+		in.CreatedAt = old.CreatedAt
+		in.Attachments = old.Attachments
+		if in.MgmtNo == "" {
+			in.MgmtNo = old.MgmtNo
+		}
+		*old = *in
+		return old
+	}
+	in.CreatedAt = now
+	in.Attachments = []Attachment{}
+	if in.MgmtNo == "" {
+		year := time.Now().Format("2006")
+		if len(in.ReceivedDate) >= 4 {
+			year = in.ReceivedDate[:4]
+		}
+		in.MgmtNo = s.nextMgmtNo(year)
+	}
+	if old != nil {
+		*old = *in
+		return old
+	}
+	s.db.Cases = append(s.db.Cases, in)
+	return in
+}
+
+func (s *Store) deleteLocked(id string) bool {
+	c := s.find(id)
+	if c == nil || c.Deleted {
+		return false
+	}
+	// 삭제 표식(톰스톤)만 남겨 합치기 때 삭제가 전파되도록 한다.
+	*c = Case{ID: id, MgmtNo: c.MgmtNo, CreatedAt: c.CreatedAt, UpdatedAt: nowStamp(), Deleted: true}
+	normalize(c)
+	_ = os.RemoveAll(filepath.Join(s.attDir(), id))
+	return true
+}
+
+func (s *Store) liveCases() []*Case {
+	out := make([]*Case, 0, len(s.db.Cases))
+	for _, c := range s.db.Cases {
+		if !c.Deleted {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// ---- 백업 ----
+
+type BackupInfo struct {
+	Name  string `json:"name"`
+	Size  int64  `json:"size"`
+	Cases int    `json:"cases"`
+}
+
+func (s *Store) backupLocked(tag string) (string, error) {
+	b, err := os.ReadFile(s.dbPath())
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+		return "", err
+	}
+	list := s.backupNames()
+	if tag == "" && len(list) > 0 {
+		if prev, err := os.ReadFile(filepath.Join(s.backupDir(), list[0])); err == nil && sha256.Sum256(prev) == sha256.Sum256(b) {
+			return "", nil // 변경 없음
+		}
+	}
+	name := "db-" + time.Now().Format("20060102-150405")
+	if tag != "" {
+		name += "-" + tag
+	}
+	name += ".json"
+	// 같은 초에 이미 만든 백업이 있으면 더 이전 상태인 그 백업을 그대로 둔다(덮어쓰지 않음).
+	bf, err := os.OpenFile(filepath.Join(s.backupDir(), name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return name, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	_, err = bf.Write(b)
+	if cerr := bf.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return "", err
+	}
+	list = s.backupNames()
+	for i := 40; i < len(list); i++ {
+		_ = os.Remove(filepath.Join(s.backupDir(), list[i]))
+	}
+	return name, nil
+}
+
+// 최신순
+func (s *Store) backupNames() []string {
+	ents, _ := os.ReadDir(s.backupDir())
+	var names []string
+	for _, e := range ents {
+		if reBak.MatchString(e.Name()) {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(names)))
+	return names
+}
+
+func (s *Store) backups() []BackupInfo {
+	out := []BackupInfo{}
+	for _, n := range s.backupNames() {
+		p := filepath.Join(s.backupDir(), n)
+		st, err := os.Stat(p)
+		if err != nil {
+			continue
+		}
+		info := BackupInfo{Name: n, Size: st.Size(), Cases: -1}
+		if b, err := os.ReadFile(p); err == nil {
+			var d DB
+			if json.Unmarshal(b, &d) == nil {
+				info.Cases = 0
+				for _, c := range d.Cases {
+					if !c.Deleted {
+						info.Cases++
+					}
+				}
+			}
+		}
+		out = append(out, info)
+	}
+	return out
+}
+
+func (s *Store) restoreLocked(name string) error {
+	if !reBak.MatchString(name) {
+		return errors.New("잘못된 백업 이름")
+	}
+	b, err := os.ReadFile(filepath.Join(s.backupDir(), name))
+	if err != nil {
+		return err
+	}
+	var d DB
+	if err := json.Unmarshal(b, &d); err != nil {
+		return fmt.Errorf("백업 파일이 손상되었습니다: %w", err)
+	}
+	if _, err := s.backupLocked("prerestore"); err != nil {
+		return err
+	}
+	for _, c := range d.Cases {
+		normalize(c)
+	}
+	s.db = d
+	return s.save()
+}
