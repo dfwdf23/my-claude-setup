@@ -44,6 +44,7 @@ type Unit struct {
 	Area      string `json:"area"`
 	Year      string `json:"year"` // 행위년도
 	Note      string `json:"note"`
+	Fixed     string `json:"fixed,omitempty"` // 이 줄이 시정된 날짜(일부 시정)
 }
 
 type Attachment struct {

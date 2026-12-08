@@ -2,8 +2,8 @@
 // ───────── 폴더에서 가져오기 ─────────
 // 고른 폴더의 하위 폴더 하나를 위반건축물 한 건으로 보고, 폴더 이름과 그 안 문서(한글·워드·엑셀·PDF·텍스트)의
 // 글자를 읽어 항목을 채운다. 읽기와 판단은 모두 이 PC 안에서만 이루어진다.
-const DOC_EXT = ['hwp', 'hwpx', 'docx', 'xlsx', 'xlsm', 'pdf', 'txt'];
-const ATT_EXT = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'heic', 'pdf', 'hwp', 'hwpx', 'doc', 'docx', 'xls', 'xlsx', 'txt', 'zip'];
+const DOC_EXT = ['hwp', 'hwpx', 'odt', 'docx', 'xlsx', 'xlsm', 'pdf', 'txt'];
+const ATT_EXT = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'heic', 'pdf', 'hwp', 'hwpx', 'odt', 'doc', 'docx', 'xls', 'xlsx', 'txt', 'zip'];
 const extOfName = n => (/\.([^.\\/]+)$/.exec(n) || [, ''])[1].toLowerCase();
 const spaced = w => [...w].join('\\s*'); // "대지위치" → 글자 사이 공백 허용("대 지 위 치")
 const ADDR_RE = /((?:[가-힣]+(?:특별시|광역시|특별자치시|도|시)\s+)?(?:[가-힣]+(?:시|군|구)\s+){0,2}[가-힣0-9]+(?:동|리|가|읍|면)\s*(?:산\s*)?\d+(?:\s*-\s*\d+)?(?:\s*번지)?)/;

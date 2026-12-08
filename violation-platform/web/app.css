@@ -269,3 +269,8 @@ label.f,div.f{font-weight:500;color:var(--ink2)}
 .sample-tag{font-weight:500}
 .bars .track{height:6px}.bars{gap:14px 12px}
 .cols .cbar{background:#d3e1fd;border-radius:4px 4px 0 0}
+
+/* 입력 안내 불빛: 다음에 채울 칸 */
+.guide{border-color:#f2b170!important;background:#fffaf3!important;box-shadow:0 0 0 4px rgba(250,170,90,.20);animation:guide 2.4s ease-in-out infinite}
+@keyframes guide{50%{box-shadow:0 0 0 7px rgba(250,170,90,.08)}}
+@media(prefers-reduced-motion:reduce){.guide{animation:none}}

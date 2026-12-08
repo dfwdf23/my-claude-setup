@@ -105,7 +105,7 @@ function calcReport(c, R) {
 
 function viewCalc() {
   const c = CALC;
-  const fromCase = k => { c.caseId = k.id; c.owner = k.owner || ''; c.addr = fullAddr(k.address); const a = (k.units || []).reduce((s, u) => s + (+u.area || 0), 0) || +k.area; if (a) c.area = String(xfix(a)); };
+  const fromCase = k => { c.caseId = k.id; c.owner = k.owner || ''; c.addr = fullAddr(k.address); const a = (k.units || []).filter(u => !u.fixed).reduce((s, u) => s + (parseFloat(String(u.area).replace(/,/g, '')) || 0), 0) || ((k.units || []).length ? 0 : +k.area); if (a) c.area = String(xfix(a)); };
   if (S.calcCase) { const k = S.cases.find(x => x.id === S.calcCase); if (k) fromCase(k); S.calcCase = null; }
   const res = h('div', { class: 'result num' }), sub = h('div', { class: 'small muted', style: 'margin-top:6px' }), lines = h('ol', { class: 'calclines' }), mid = h('dl', { class: 'kv', style: 'margin-top:18px' });
   const areaLab = h('span', {}), dirNote = h('p', { class: 'note', style: 'margin:0 0 14px' }, '시가표준액을 직접 입력했으므로 아래 산정 항목과 요율·가중·감경·특례는 쓰지 않고, 별표 15 비율(위반사유)만 곱합니다.');
@@ -124,8 +124,14 @@ function viewCalc() {
       ...kv('경과연수별 잔가율', x(R.AC13) + (R.D13 ? ` (환산 신축연도 ${R.D13}년)` : '')), ...kv('③−④ 가감산율', x(R.D9)), ...kv('증축 산정비율', x(R.C8)), ...kv('대수선 산정비율', R.repErr ? '입력값 확인' : x(R.rep)),
       ...kv('㎡당 시가표준액', R.per ? won(R.per) + '원' : '-'), ...kv('시가표준액 합계', R.C14 != null ? won(R.C14) + '원' : R.msg)]));
     lines.replaceChildren(...calcLines(c, R).map(t => h('li', {}, t)));
+    // 입력 안내: 아직 채우지 않은 첫 칸에 연한 주황빛을 켠다. 꼭 필요한 칸은 값이 들어올 때까지, 선택 칸은 한 번 들를 때까지.
+    const has = k => String(c[k] ?? '').trim() !== '' && c[k] !== 0, seen = k => has(k) || c.touched[k];
+    const order = D ? [['viol', has]] : [['struct', has], ['use', has], ['land', has], ['built', has], ['ext', seen], ['area', has], ['viol', has], ['rate', seen], ['heavy', seen], ['cut', seen], ['spec', seen]];
+    const next = (order.find(([k, done]) => !done(k)) || [])[0];
+    for (const el of root.querySelectorAll('[data-g]')) el.classList.toggle('guide', el.dataset.g === next && !el.disabled);
   };
-  const bind = (k, el, conv) => { el.addEventListener('input', () => { c[k] = conv ? conv(el) : el.value; redraw(); }); return el; };
+  c.touched = c.touched || {};
+  const bind = (k, el, conv) => { el.dataset.g = k; el.addEventListener('input', () => { c[k] = conv ? conv(el) : el.value; c.touched[k] = true; redraw(); }); el.addEventListener('focusout', () => { if (!c.touched[k]) { c.touched[k] = true; redraw(); } }); return el; };
   const numIn = (k, ph, step) => bind(k, h('input', { type: 'number', min: 0, step: step || 1, value: c[k], placeholder: ph || '' }));
   const years = [['', '선택'], ...Array.from({ length: FD.year - 1980 }, (_, i) => String(FD.year - i))];
   const useSel = h('select', {}, h('option', { value: '' }, '선택'), [...new Set(FD.uses.map(u => u.cls + ' › ' + u.grp))].map(g => h('optgroup', { label: g }, FD.uses.filter(u => u.cls + ' › ' + u.grp === g).map(u => h('option', { value: u.code, selected: u.code === c.use, title: u.name }, `${u.name.replace(/∘/g, '').trim().slice(0, 60)} (${u.idx})`)))));
@@ -136,7 +142,7 @@ function viewCalc() {
   stdBox.append(
     field('① 구조', bind('struct', sel([['', '선택'], ...FD.struct.map(s => [s.name, `${s.name.trim()} (${s.idx})`])], c.struct)), 'full'),
     field('② 용도', bind('use', useSel), 'full'),
-    h('label', { class: 'f' }, h('span', {}, '㎡당 토지공시가격(원)'), h('div', { class: 'row', style: 'gap:6px;flex-wrap:nowrap' }, numIn('land', '예) 85000'), h('button', { class: 'btn', type: 'button', onclick: e => { e.preventDefault(); fetchLand(); } }, '토지이음에서 가져오기'))), field('위반 건축물 공사완료 연도', bind('built', sel(years, c.built))),
+    h('label', { class: 'f' }, h('span', {}, '㎡당 토지공시가격(원)'), h('div', { class: 'row', style: 'gap:6px;flex-wrap:nowrap' }, numIn('land', '예) 85000'), h('button', { class: 'btn', type: 'button', onclick: e => { e.preventDefault(); fetchLand(); } }, '토지이음 조회'))), field('위반 건축물 공사완료 연도', bind('built', sel(years, c.built))),
     field('무허가 증축일 경우 기초 구조시공여부', bind('ext', sel([['', '해당없음'], ...FD.extKinds], c.ext)), 'full'),
     h('label', { class: 'f' }, areaLab, numIn('area', '', '0.01')),
     field('대수선 위반일 경우 기존건축물의 건축연도', h('div', { class: 'row', style: 'gap:8px;flex-wrap:nowrap' }, bind('repair', sel([['', '해당없음'], ...years.slice(1)], c.repair)), bind('repairKind', sel(['대수선허가', '대수선신고'], c.repairKind)))),
@@ -171,9 +177,11 @@ function viewCalc() {
   const print = () => { const R = fineCalc(c); if (R.total == null) return toast('이행강제금이 아직 산정되지 않았습니다. 항목을 모두 입력한 뒤 다시 눌러 주세요.', true);
     if (!c.owner.trim() || !c.addr.trim()) return toast('건축주와 물건지 주소를 입력해 주세요(근거자료에 들어갑니다).', true);
     $('#printArea').replaceChildren(calcReport(c, R)); window.print(); };
-  const reset = () => { Object.assign(c, { landNote: '', direct: '', struct: '', use: '', land: '', built: '', ext: '', add: [], sub: [], area: '', repair: '', repairKind: '대수선허가', viol: 0, rate: 0, heavy: 0, cut: 0, spec: 0 }); render(); };
+  const reset = () => { Object.assign(c, { touched: {}, landNote: '', direct: '', struct: '', use: '', land: '', built: '', ext: '', add: [], sub: [], area: '', repair: '', repairKind: '대수선허가', viol: 0, rate: 0, heavy: 0, cut: 0, spec: 0 }); render(); };
+  const root = h('div', { class: 'calcwrap' });
   const out = [header('이행강제금 계산', `산정기준연도 ${FD.year}년 기준표 · 오피스텔은 별도 고시가격을 확인해 직접 입력하세요.`, h('button', { class: 'btn', onclick: reset }, '전체 지우기')),
-    h('div', { class: 'calcwrap' },
+    root];
+  root.append(
       h('div', {},
         h('div', { class: 'card' }, h('h3', {}, '시가표준액'),
           h('div', { class: 'form', style: 'margin-bottom:14px' }, field('건축물 시가표준액 직접입력(원) — 법 제80조제1항제2호 위반', numIn('direct', '비워 두면 아래 항목으로 계산'), 'full')), dirNote, stdBox),
@@ -183,7 +191,7 @@ function viewCalc() {
         h('div', { class: 'form', style: 'margin-top:20px' }, field('대상 건 (대장에서 불러오기)', [pick, h('datalist', { id: 'calcCases' }, caseOptions())], 'full'),
           field('건축주', bind('owner', h('input', { type: 'text', value: c.owner })), 'full'), field('물건지 주소 (입력하면 공시지가를 자동으로 가져옵니다)', (() => { const el = bind('addr', h('input', { type: 'text', value: c.addr, placeholder: '예) 완주군 고산면 성재리 562' })); el.addEventListener('change', () => { if (c.addr.trim()) fetchLand(); }); return el; })(), 'full')),
         h('div', { class: 'row', style: 'margin-top:14px' }, h('button', { class: 'btn pri', onclick: add }, '부과 내역에 추가'), h('button', { class: 'btn', onclick: print }, '산정근거 인쇄 / PDF')),
-        h('p', { class: 'small muted', style: 'margin:14px 0 0' }, '※ 참고용 산정내역입니다. 선택항목 적합성·적용 법령 시점·부과횟수 등은 별도 확인하세요.')))];
+        h('p', { class: 'small muted', style: 'margin:14px 0 0' }, '※ 참고용 산정내역입니다. 선택항목 적합성·적용 법령 시점·부과횟수 등은 별도 확인하세요.')));
   stdBox.children[3].after(h('div', { class: 'f full', style: 'margin-top:-8px' }, landNote));
   if (c.autoLand) { c.autoLand = false; fetchLand(); }
   requestAnimationFrame(redraw);

@@ -60,7 +60,9 @@ function viewLookup() {
 }
 
 // ───────── 공문 생성 ─────────
-const blankUnit = () => ({ kind: '', dong: '', floor: '', use: '', structure: '', area: '', year: '', note: '' });
+const blankUnit = () => ({ kind: '', dong: '', floor: '', use: '', structure: '', area: '', year: '', note: '', fixed: '' });
+const fixNote = () => '시정완료'; // 양식의 비고 칸이 좁아 날짜는 넣지 않는다(날짜는 줄별 시정일로 보관)
+const unitArea = u => parseFloat(String(u.area).replace(/,/g, '')) || 0;
 const UNIT_COLS = [['kind', '구분', '증축'], ['dong', '동별', '1'], ['floor', '층별', '1'], ['use', '용도', '창고'], ['structure', '구조', '경량철골구조'], ['area', '위반면적(㎡)', ''], ['year', '행위년도', ''], ['note', '비고', '']];
 const DOCF = { type: 'prior', docNo: '', owner: '', ownerAddr: '', address: '', siteDesc: '', zone: '', tag: '', refNo: '', refDate: '', units: [blankUnit()], desc: '', area: '', structure: '', use: '', date: '', period: '30', due: '', articles: [], amount: '', caseId: '' };
 // 행정절차 순서: [공문 종류, 이력에 남는 이름]
@@ -70,7 +72,8 @@ const dongShort = c => { const d = String(c.dong || '').trim() || ((/(\S+(?:읍|
 const nameTag = n => { n = String(n || '').trim(); return !n ? '' : n.length >= 3 ? n.slice(0, -1) + '#' : n[0] + '#'; };
 const unitSum = us => { const t = us.reduce((s, u) => s + (parseFloat(String(u.area).replace(/,/g, '')) || 0), 0); return t ? (+t.toFixed(2)).toLocaleString('ko-KR', { maximumFractionDigits: 2 }) : ''; };
 function fillDocFromCase(c, keepType) {
-  const prior = [...c.history].filter(x => x.kind === '사전통지').sort((a, b) => String(a.date).localeCompare(String(b.date))).pop();
+  // 바로 앞 단계 공문(사전통지 → 시정명령 → 2차 …)의 문서번호·시행일이 1번 문장에 들어간다
+  const prior = [...c.history].filter(x => ['사전통지', '시정명령', '시정촉구'].includes(x.kind)).sort((a, b) => String(a.date).localeCompare(String(b.date))).pop();
   const units = (c.units || []).length ? structuredClone(c.units) : [{ ...blankUnit(), use: c.use || '', structure: c.structure || '', area: c.area ? String(c.area) : '' }];
   Object.assign(DOCF, { caseId: c.id, owner: c.owner, ownerAddr: c.ownerAddr, address: fullAddr(c.address), siteDesc: c.siteDesc || '', zone: c.zone || '', tag: [dongShort(c), nameTag(c.owner)].filter(Boolean).join('-'), units,
     refNo: prior ? ((/-(\d{2,})/.exec(prior.note || '') || [])[1] || '') : '', refDate: prior ? prior.date : '',
@@ -119,9 +122,60 @@ function flowPanel(c) {
         h('b', {}, kind === '이행강제금 부과' ? '부과' : kind), h('span', { class: 'small' }, done.length ? `생성 ${last.date}${done.length > 1 ? ` (${done.length}회)` : ''}` : '미생성'),
         nd === type ? h('button', { class: 'btn sm pri', onclick: () => { fillDocFromCase(c); render(); } }, DOCF.type === type ? '작성 중' : '다음 작성') : null); })),
     CLOSED.includes(c.stage) ? h('p', { class: 'small muted', style: 'margin:10px 0 0' }, '종결된 건입니다. 다음 단계 공문이 없습니다.') : null,
+    h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'btn sm', onclick: () => importFixDoc(c.id) }, '시정완료·일부시정 문서 넣기'),
+      h('span', { class: 'small muted' }, (c.units || []).some(u => u.fixed) ? `시정된 부분 ${c.units.filter(u => u.fixed).length} / ${c.units.length}줄 — 다음 공문 비고에 들어갑니다` : '시정 확인 공문(PDF·한글)을 넣으면 시정된 부분을 찾아 다음 공문 비고에 반영합니다')),
     h('div', { class: 'small', style: 'font-weight:600;color:var(--ink2);margin:14px 0 4px' }, '이전 공문'),
     sent.length ? h('ul', { class: 'sent' }, sent.slice(0, 8).map(x => h('li', {}, h('span', { class: 'num muted' }, x.date), h('b', {}, x.kind), h('span', {}, [x.note, x.due && `기한 ${x.due}`].filter(Boolean).join(' · ')))))
       : h('p', { class: 'small muted', style: 'margin:0' }, '아직 보낸 공문 기록이 없습니다. 공문을 만든 뒤 “대장에 반영”을 누르면 여기에 쌓입니다.'));
+}
+// 시정완료(또는 일부 시정) 문서를 넣으면: 건에 첨부해 보관하고, 글자를 읽어 어느 줄이 시정됐는지 찾아 확인받은 뒤 반영한다.
+function guessFix(text, units) {
+  const t = String(text || ''), flat = t.replace(/\s+/g, ' ');
+  const dm = /(?:시정|철거|원상복구|완료|확인)[^0-9]{0,40}((?:19|20)\d{2})\s*[.\-/년]\s*(\d{1,2})\s*[.\-/월]\s*(\d{1,2})/.exec(flat) || /((?:19|20)\d{2})\s*[.\-/년]\s*(\d{1,2})\s*[.\-/월]\s*(\d{1,2})/.exec(flat);
+  const date = dm ? `${dm[1]}-${pad(+dm[2])}-${pad(+dm[3])}` : today();
+  const partial = /일부/.test(flat), done = /(시정|철거|원상\s*복구)[가-힣\s]{0,8}(완료|확인|되었|하였|됨)/.test(flat);
+  // 문장 단위로 본다: 그 줄의 면적(또는 "N동")이 나온 문장에 철거·시정·원상복구가 있고 "미시정" 같은 말이 없으면 시정된 줄로 본다
+  const sents = t.split(/\n+|(?<=[다음함됨])\.\s*/).map(x => x.replace(/\s+/g, ' ').replace(/(\d),(?=\d{3})/g, '$1')).filter(Boolean);
+  const fixedIn = x => /(철거|시정|원상\s*복구|멸실|제거)/.test(x) && !/(미\s*시정|미\s*이행|시정되지|하지\s*않|않았|불이행)/.test(x);
+  const hit = units.map(u => { const a = unitArea(u);
+    const byArea = a ? new RegExp(`(^|[^0-9.])${String(a).replace('.', '\\.')}0*\\s*(㎡|m2|m²|제곱)`) : null, byDong = u.dong ? new RegExp(`(^|[^0-9])${u.dong}\\s*동`) : null;
+    const mine = sents.filter(x => (byArea && byArea.test(x)) || (byDong && byDong.test(x)));
+    return mine.length > 0 && mine.every(fixedIn); });
+  const any = hit.some(Boolean);
+  // 줄을 특정하지 못했고 "일부"라는 말도 없이 시정완료라고 적혀 있으면 전부 시정으로 본다
+  const picks = units.map((u, i) => u.fixed ? false : any ? hit[i] : (done && !partial));
+  return { date, partial, done, picks };
+}
+async function importFixDoc(caseId) {
+  const c0 = S.cases.find(x => x.id === caseId); if (!c0) return;
+  const file = h('input', { type: 'file', accept: '.pdf,.hwp,.hwpx,.odt,.docx,.txt' });
+  const picked = await modal({ title: '시정완료·일부시정 문서 넣기', body: h('div', {}, h('p', { style: 'margin-top:0' }, '시정 확인 공문이나 결과 보고(PDF, 한글 hwp·hwpx, odt, docx)를 선택하세요. 파일은 이 건의 첨부로 보관하고, 내용을 읽어 시정된 부분을 찾아 드립니다.'), file),
+    buttons: [{ label: '취소', value: null }, { label: '읽기', cls: 'pri', onclick: () => file.files[0] || (toast('파일을 선택해 주세요', true), false) }] });
+  if (!picked) return;
+  let text = '', note = '';
+  try { const fd = new FormData(); fd.append('file', picked, picked.name); const r = await api('POST', '/api/extract', fd); if (r.ok) text = r.text || ''; else note = r.note || ''; } catch (e) { note = e.message; }
+  try { const fd = new FormData(); fd.append('file', picked, picked.name); const out = await api('POST', `/api/cases/${caseId}/attachments`, fd); putLocal(structuredClone({ ...S.cases.find(x => x.id === caseId), attachments: out.attachments, updatedAt: out.updatedAt })); }
+  catch (e) { return fail(e); }
+  const c = structuredClone(S.cases.find(x => x.id === caseId)); c.units = c.units || [];
+  const g = guessFix(text, c.units), dateIn = h('input', { type: 'date', value: g.date }), allBox = h('input', { type: 'checkbox', style: 'width:auto' });
+  const boxes = c.units.map((u, i) => h('input', { type: 'checkbox', style: 'width:auto', checked: g.picks[i], disabled: !!u.fixed }));
+  const sync = () => { allBox.checked = c.units.length ? boxes.every((b, i) => b.checked || c.units[i].fixed) : (g.done && !g.partial); }; sync(); boxes.forEach(b => b.addEventListener('change', sync));
+  const ok = await modal({ title: `시정 내용 확인 — ${picked.name}`, wide: true, body: h('div', {},
+    h('p', { style: 'margin-top:0' }, text.trim() ? '문서에서 찾은 내용입니다. 시정된 줄이 맞는지 확인하고 틀리면 고쳐 주세요. 체크한 줄은 다음 공문의 비고에 “시정완료”로 들어갑니다.' : `문서의 글자를 읽지 못했습니다${note ? ` (${note})` : ''}. 파일은 첨부로 보관했으니, 시정된 줄을 직접 체크해 주세요.`),
+    h('div', { class: 'form', style: 'margin-bottom:12px' }, field('시정 확인일', dateIn)),
+    c.units.length ? h('div', { class: 'tablewrap' }, h('table', { class: 't' }, h('thead', {}, h('tr', {}, ['시정', ...UNIT_COLS.slice(0, 7).map(x => x[1]), '상태'].map(x => h('th', { style: 'cursor:default' }, x)))),
+      h('tbody', {}, c.units.map((u, i) => h('tr', { style: 'cursor:default' }, h('td', {}, boxes[i]), UNIT_COLS.slice(0, 7).map(([k]) => h('td', {}, u[k])), h('td', {}, u.fixed ? `이미 시정 ${u.fixed}` : ''))))))
+      : h('p', { class: 'note warn' }, '이 건에는 저장된 동(층)별개요가 없습니다. 사전통지·시정명령 공문에서 “대장에 반영”을 한 번 하면 줄별로 시정 여부를 관리할 수 있습니다.'),
+    h('label', { class: 'row small', style: 'margin-top:12px;font-weight:600' }, allBox, '모든 위반사항이 시정되었습니다 (처리단계를 “시정완료”로 바꿈)'),
+    text.trim() ? h('details', { style: 'margin-top:10px' }, h('summary', { class: 'small muted', style: 'cursor:pointer' }, '읽은 글자 보기'), h('pre', { class: 'small', style: 'white-space:pre-wrap;max-height:200px;overflow:auto;background:var(--fill);padding:10px;border-radius:6px' }, text.slice(0, 4000))) : null),
+    buttons: [{ label: '반영하지 않음 (첨부만)', value: false }, { label: '반영', cls: 'pri', value: true }] });
+  if (!ok) { toast('파일은 첨부로 보관했습니다'); return render(); }
+  const d = dateIn.value || today(); let n = 0;
+  c.units.forEach((u, i) => { if (boxes[i].checked && !u.fixed) { u.fixed = d; if (!u.note) u.note = fixNote(d); n++; } });
+  const all = allBox.checked;
+  c.history.push({ id: uid(), date: d, kind: all ? '시정완료 확인' : '기타', note: (all ? '전부 시정' : `일부 시정 ${n}줄`) + ` · ${picked.name}` });
+  if (all) { c.stage = '시정완료'; c.dueDate = ''; }
+  try { const saved = await saveCase(c); if (DOCF.caseId === caseId) fillDocFromCase(saved); toast(all ? '시정완료로 반영했습니다' : `일부 시정 ${n}줄을 반영했습니다 · 다음 공문 비고에 들어갑니다`); render(); } catch (e) { fail(e); }
 }
 function viewDocs() {
   if (!DOCF.date) DOCF.date = today();
@@ -167,21 +221,22 @@ function viewDocs() {
   const saveOdt = async () => {
     if (!f.owner.trim() || !f.address.trim()) return toast('건축주와 지번을 입력해 주세요', true);
     if (!f.articles.length) return toast('건축법 위반조항을 선택해 주세요', true);
-    if (f.type === 'order' && !f.refNo.trim()) return toast('사전통지 문서번호를 입력해 주세요(1번 문장에 들어갑니다)', true);
+    if (f.type !== 'prior' && !f.refNo.trim()) return toast('이전 공문 문서번호를 입력해 주세요(1번 문장에 들어갑니다)', true);
     const { map } = docValues(), title = fillTpl(tpl(f.type).title, map);
     const vals = { 머리말: S.set.slogan || '', 수신: docRecv(), 제목: title, 관련문서: map.관련문서, 지번: map.지번, 조항: map.조항, 기한: map.시정기한, 대지위치: map.대지위치, 지역지구: map.지역지구, 합계: unitSum(f.units),
       건축주: f.owner, 건축주주소: f.ownerAddr, 시행번호: f.docNo ? `${S.set.dept}-${f.docNo}` : '', 전화: S.set.tel || '', 팩스: S.set.fax || '', 전자우편: S.set.email || '' };
     try { const n = await download('/api/doc/odt', { type: f.type, name: title.replace(/#/g, ''), vals, units: docUnits().map(u => UNIT_COLS.map(([k]) => String(u[k] ?? ''))) }, '공문.odt'); toast(`양식 파일 저장: ${n}`); } catch (e) { fail(e); }
   };
   const unitEditor = () => { const box = h('div', { class: 'uedit' });
-    const draw = () => box.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, UNIT_COLS.map(([, n]) => h('th', {}, n)), h('th', {}))),
+    const draw = () => box.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, UNIT_COLS.map(([, n]) => h('th', {}, n)), h('th', {}, '시정일'), h('th', {}))),
       h('tbody', {}, f.units.map((u, i) => h('tr', {}, UNIT_COLS.map(([k, n, ph]) => h('td', {}, h('input', { type: 'text', value: u[k], placeholder: ph, 'aria-label': `${i + 1}번째 줄 ${n}`, oninput: e => { u[k] = e.target.value; sum.textContent = unitSum(f.units) || '-'; redraw(); } }))),
+        h('td', {}, h('input', { type: 'date', value: u.fixed || '', title: '이 줄이 시정된 날(일부 시정). 넣으면 비고에 시정완료로 적힙니다', 'aria-label': `${i + 1}번째 줄 시정일`, onchange: e => { const was = u.fixed; u.fixed = e.target.value; if (u.fixed && (!u.note || u.note === fixNote(was))) u.note = fixNote(u.fixed); else if (!u.fixed && u.note === fixNote(was)) u.note = ''; draw(); redraw(); } })),
         h('td', {}, h('button', { class: 'x', 'aria-label': `${i + 1}번째 줄 삭제`, onclick: () => { f.units.splice(i, 1); if (!f.units.length) f.units.push(blankUnit()); draw(); redraw(); } }, '×')))))),
-      h('div', { class: 'row', style: 'margin-top:8px;justify-content:space-between' }, h('button', { class: 'btn sm', onclick: () => { const p = f.units[f.units.length - 1] || {}; f.units.push({ ...blankUnit(), kind: p.kind || '', use: p.use || '', structure: p.structure || '' }); draw(); redraw(); } }, '+ 줄 추가'), h('span', { class: 'small' }, '위반면적 합계 ', sum, '㎡')));
+      h('div', { class: 'row', style: 'margin-top:8px;justify-content:space-between' }, h('button', { class: 'btn sm', onclick: () => { const p = f.units[f.units.length - 1] || {}; f.units.push({ ...blankUnit(), kind: p.kind || '', use: p.use || '', structure: p.structure || '' }); draw(); redraw(); } }, '+ 줄 추가'), h('span', { class: 'small' }, f.units.some(u => u.fixed) ? `시정된 줄 ${f.units.filter(u => u.fixed).length}개(비고에 표시) · ` : '', '위반면적 합계 ', sum, '㎡')));
     const sum = h('b', {}, unitSum(f.units) || '-'); draw(); return box; };
   const odtFields = isOdt() ? [
     field('제목 꼬리표 (읍면-이름)', tin('tag', '고산-홍길#')), field('문서번호 (시행)', tin('docNo', '예) 12345')),
-    f.type === 'order' ? field('사전통지 문서번호', tin('refNo', '예) 40167')) : null, f.type === 'order' ? field('사전통지 시행일', bind('refDate', h('input', { type: 'date', value: f.refDate }))) : null,
+    f.type !== 'prior' ? field('이전 공문 문서번호', tin('refNo', '예) 40167')) : null, f.type !== 'prior' ? field('이전 공문 시행일', bind('refDate', h('input', { type: 'date', value: f.refDate }))) : null,
     field('건축주(수신)', tin('owner', '홍길동')), field('건축주 주소', tin('ownerAddr')),
     field('지번 (2번 문장)', tin('address', '완주군 ○○면 ○○리 123번지'), 'full'),
     field('가. 대지위치 (비우면 지번과 같게)', tin('siteDesc', '완주군 ○○면 ○○리 123번지 외 2필지(124, 125-1)'), 'full'),

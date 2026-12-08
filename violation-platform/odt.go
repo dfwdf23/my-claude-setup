@@ -58,6 +58,9 @@ func (s *Server) docODT(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, 1<<20, &in) {
 		return
 	}
+	if in.Type == "urge" { // 2차 이후 시정명령도 시정명령 틀을 쓴다
+		in.Type = "order"
+	}
 	if in.Type != "prior" && in.Type != "order" {
 		fail(w, 400, "이 공문 종류는 양식 파일이 없습니다")
 		return

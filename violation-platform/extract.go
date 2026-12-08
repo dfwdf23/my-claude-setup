@@ -72,6 +72,8 @@ func extractDoc(ext string, data []byte) (text string, err error) {
 		return readHWP(data)
 	case "hwpx":
 		return readZipXML(data, func(n string) bool { return strings.HasPrefix(n, "Contents/section") && strings.HasSuffix(n, ".xml") }, "p")
+	case "odt":
+		return readZipXML(data, func(n string) bool { return n == "content.xml" }, "p")
 	case "docx":
 		return readZipXML(data, func(n string) bool { return n == "word/document.xml" }, "p")
 	case "xlsx", "xlsm":

@@ -44,7 +44,7 @@ type Server struct {
 
 var allowedExt = map[string]bool{
 	"jpg": true, "jpeg": true, "png": true, "gif": true, "webp": true, "bmp": true, "heic": true,
-	"pdf": true, "hwp": true, "hwpx": true, "doc": true, "docx": true, "xls": true, "xlsx": true, "txt": true, "zip": true,
+	"pdf": true, "hwp": true, "hwpx": true, "odt": true, "doc": true, "docx": true, "xls": true, "xlsx": true, "txt": true, "zip": true,
 }
 var inlineExt = map[string]string{"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "gif": "image/gif", "webp": "image/webp", "bmp": "image/bmp"}
 
