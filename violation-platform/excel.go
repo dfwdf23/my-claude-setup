@@ -20,8 +20,9 @@ func yn(b bool) string {
 
 func (s *Server) exportXLSX(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		IDs   []string `json:"ids"`
-		Title string   `json:"title"`
+		IDs    []string `json:"ids"`
+		Title  string   `json:"title"`
+		Layout string   `json:"layout"`
 	}
 	if !readJSON(w, r, 8<<20, &in) {
 		return
@@ -35,6 +36,10 @@ func (s *Server) exportXLSX(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.store.mu.Unlock()
+	if in.Layout == "jb" {
+		exportJB(w, rows)
+		return
+	}
 
 	f := excelize.NewFile()
 	defer f.Close()
@@ -154,36 +159,59 @@ func (s *Server) importXLSX(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 	sheets := f.GetSheetList()
+	// 조작된 파일이 메모리를 고갈시키지 못하게 줄·열·칸 길이를 읽는 즉시 자른다.
+	const maxRows, maxCols, maxCell = 20001, 200, 2000
+	left := maxRows
+	read := func(sheet string) ([][]string, bool) {
+		it, err := f.Rows(sheet)
+		if err != nil {
+			return nil, false
+		}
+		defer it.Close()
+		rows := [][]string{}
+		for left > 0 && it.Next() {
+			cols, err := it.Columns()
+			if err != nil {
+				return nil, false
+			}
+			if len(cols) > maxCols {
+				cols = cols[:maxCols]
+			}
+			row := make([]string, len(cols))
+			for i, c := range cols {
+				if rs := []rune(c); len(rs) > maxCell {
+					c = string(rs[:maxCell])
+				}
+				row[i] = c
+			}
+			rows = append(rows, row)
+			left--
+		}
+		return rows, true
+	}
+	// all=1: 모든 시트를 한 번에 돌려준다(시트가 여러 장인 대장의 양식을 화면에서 판별).
+	if r.FormValue("all") == "1" {
+		type book struct {
+			Name string     `json:"name"`
+			Rows [][]string `json:"rows"`
+		}
+		books := []book{}
+		for _, name := range sheets {
+			if rows, ok := read(name); ok {
+				books = append(books, book{name, rows})
+			}
+		}
+		writeJSON(w, 200, map[string]any{"sheets": sheets, "books": books})
+		return
+	}
 	sheet := r.FormValue("sheet")
 	if sheet == "" && len(sheets) > 0 {
 		sheet = sheets[0]
 	}
-	it, err := f.Rows(sheet)
-	if err != nil {
+	rows, ok := read(sheet)
+	if !ok {
 		fail(w, 400, "시트를 읽을 수 없습니다")
 		return
-	}
-	defer it.Close()
-	// 조작된 파일이 메모리를 고갈시키지 못하게 줄·열·칸 길이를 읽는 즉시 자른다.
-	const maxRows, maxCols, maxCell = 20001, 200, 2000
-	rows := [][]string{}
-	for it.Next() && len(rows) < maxRows {
-		cols, err := it.Columns()
-		if err != nil {
-			fail(w, 400, "시트를 읽을 수 없습니다")
-			return
-		}
-		if len(cols) > maxCols {
-			cols = cols[:maxCols]
-		}
-		row := make([]string, len(cols))
-		for i, c := range cols {
-			if rs := []rune(c); len(rs) > maxCell {
-				c = string(rs[:maxCell])
-			}
-			row[i] = c
-		}
-		rows = append(rows, row)
 	}
 	writeJSON(w, 200, map[string]any{"sheets": sheets, "sheet": sheet, "rows": rows})
 }

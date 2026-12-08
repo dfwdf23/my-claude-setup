@@ -346,7 +346,11 @@ function viewLedger() {
     header('위반건축물 대장', '검색하고, 눌러서 바로 수정합니다.',
       h('button', { class: 'btn', onclick: () => importFolder() }, '폴더에서 가져오기'),
       h('button', { class: 'btn', onclick: () => importExcel() }, '엑셀 가져오기'),
-      h('button', { class: 'btn', onclick: async () => { const ids = filtered().map(c => c.id); if (!ids.length) return toast('내려받을 건이 없습니다', true); try { const n = await download('/api/export/xlsx', { ids, title: `${S.set.org} 위반건축물 관리대장` }, '위반건축물_대장.xlsx'); toast(`엑셀 저장: ${n} (${ids.length}건)`); } catch (e) { fail(e); } } }, '엑셀 정리표 다운로드'),
+      h('button', { class: 'btn', onclick: async () => { const ids = filtered().map(c => c.id); if (!ids.length) return toast('내려받을 건이 없습니다', true);
+        const layout = await modal({ title: '엑셀로 내려받기', body: h('p', { style: 'margin:0' }, `지금 목록에 보이는 ${ids.length.toLocaleString()}건을 엑셀 파일로 저장합니다. 양식을 고르세요.`),
+          buttons: [{ label: '취소', value: null }, { label: '적발현황 양식 (기존 엑셀과 같은 열)', value: 'jb' }, { label: '정리표', cls: 'pri', value: 'std' }] });
+        if (!layout) return;
+        try { const n = await download('/api/export/xlsx', { ids, layout, title: `${S.set.org} 위반건축물 관리대장` }, '위반건축물_대장.xlsx'); toast(`엑셀 저장: ${n} (${ids.length}건)`); } catch (e) { fail(e); } } }, '엑셀 다운로드'),
       h('button', { class: 'btn pri', onclick: () => openDrawer(null) }, '+ 신규 등록')),
     h('div', { class: 'toolbar' },
       bind('q', h('input', { type: 'search', placeholder: '지번·건축주·관리번호·내용 검색', value: f.q, 'aria-label': '검색' })),
@@ -407,13 +411,15 @@ function drawDrawer() {
       h('div', { class: 'f full' }, h('span', { class: 'small', style: 'font-weight:600;color:var(--ink2)' }, '위반조항 (건축법)'), articleChecks(c.articles, () => { D.dirty = true; })),
       field('처리단계', stageSel), field('시정기한', inp('dueDate', 'date')),
       field('담당자', inp('officer')), field('건축물대장 위반 표기', sel([['n', '미표기'], ['y', '표기함']], c.registerMarked ? 'y' : 'n', { oninput: set('registerMarked', t => t.value === 'y') })),
-      field('비고', h('textarea', { oninput: set('memo') }, c.memo), 'full'));
+      field('비고', h('textarea', { oninput: set('memo') }, c.memo), 'full'),
+      h('div', { class: 'f full small', style: 'font-weight:600;color:var(--ink2);margin-top:6px' }, '추가 항목 (적발현황 양식)'),
+      JB_EDIT.map(([k, n]) => field(n, h('input', { type: 'text', value: (c.ext || {})[k] || '', oninput: e => { c.ext = { ...c.ext, [k]: e.target.value.trim() }; D.dirty = true; } }), k === '인수인계' ? 'full' : '')));
   } else if (D.tab === 'hist') {
     const d = h('input', { type: 'date', value: today() }), k = sel(HKINDS, '현장조사'), n = h('input', { type: 'text', placeholder: '내용(문서번호, 조사 결과 등)' });
     const items = [...c.history].sort((a, b) => String(b.date).localeCompare(String(a.date)));
     body = h('div', {}, h('div', { class: 'row', style: 'margin-bottom:14px' }, h('div', { style: 'width:150px' }, d), h('div', { style: 'width:150px' }, k), h('div', { style: 'flex:1;min-width:160px' }, n),
       h('button', { class: 'btn pri', onclick: async () => { c.history.push({ id: uid(), date: d.value || today(), kind: k.value, note: n.value.trim() }); await saveDrawer(true) && toast('이력을 추가했습니다'); } }, '추가')),
-      items.length ? h('ul', { class: 'tl' }, items.map(it => h('li', {}, h('span', { class: 'num muted' }, it.date), h('b', {}, it.kind), h('span', {}, it.note),
+      items.length ? h('ul', { class: 'tl' }, items.map(it => h('li', {}, h('span', { class: 'num muted' }, it.date), h('b', {}, it.kind), h('span', {}, it.note, it.due ? h('span', { class: 'muted' }, `${it.note ? ' · ' : ''}기한 ${it.due}`) : null),
         h('button', { class: 'btn sm danger', onclick: async () => { c.history = c.history.filter(x => x.id !== it.id); await saveDrawer(true); } }, '삭제'))))
         : h('div', { class: 'empty' }, h('b', {}, '처분 이력이 없습니다'), '현장조사, 공문 발송 등을 날짜별로 기록해 두세요. 공문 생성 화면에서 “이력에 기록”을 누르면 자동으로 쌓입니다.'));
   } else if (D.tab === 'fine') {

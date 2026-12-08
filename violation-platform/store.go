@@ -31,6 +31,7 @@ type HistoryItem struct {
 	Date string `json:"date"`
 	Kind string `json:"kind"`
 	Note string `json:"note"`
+	Due  string `json:"due,omitempty"` // 그 조치의 기한(의견제출·시정기한 등)
 }
 
 type Attachment struct {
@@ -65,6 +66,7 @@ type Case struct {
 	History        []HistoryItem `json:"history"`
 	Fines          []Fine        `json:"fines"`
 	Attachments    []Attachment  `json:"attachments"`
+	Ext            map[string]string `json:"ext,omitempty"` // 기존 엑셀 대장에만 있는 추가 항목(세움터입력 등)
 	CreatedAt      string        `json:"createdAt"`
 	UpdatedAt      string        `json:"updatedAt"`
 	Deleted        bool          `json:"deleted,omitempty"`

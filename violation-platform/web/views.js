@@ -298,11 +298,13 @@ function toDate(v) {
 }
 async function importExcel() {
   const file = h('input', { type: 'file', accept: '.xlsx,.xlsm' });
-  const picked = await modal({ title: '엑셀 대장 가져오기', body: h('div', {}, h('p', { style: 'margin-top:0' }, '쓰시던 위반건축물 대장 엑셀(.xlsx)을 선택하세요. 다음 화면에서 어느 열이 어떤 항목인지 확인한 뒤 가져옵니다.'), file),
+  const picked = await modal({ title: '엑셀 대장 가져오기', body: h('div', {}, h('p', { style: 'margin-top:0' }, '쓰시던 위반건축물 대장 엑셀(.xlsx, .xlsm)을 선택하세요. 적발현황 양식은 자동으로 인식하고, 그 밖의 양식은 다음 화면에서 어느 열이 어떤 항목인지 확인한 뒤 가져옵니다.'), file),
     buttons: [{ label: '취소', value: null }, { label: '다음', cls: 'pri', onclick: () => file.files[0] || (toast('파일을 선택해 주세요', true), false) }] });
   if (!picked) return;
   let data;
-  try { const fd = new FormData(); fd.append('file', picked); data = await api('POST', '/api/import/xlsx', fd); } catch (e) { return fail(e); }
+  try { const fd = new FormData(); fd.append('file', picked); fd.append('all', '1'); data = await api('POST', '/api/import/xlsx', fd); } catch (e) { return fail(e); }
+  if (await importJeokbal(picked.name, data.books || [])) return;
+  { const b = (data.books || [])[0] || { name: '', rows: [] }; data = { sheet: b.name, rows: b.rows }; }
   const rows = (data.rows || []).map(r => r || []);
   let hi = 0, best = -1;
   rows.slice(0, 15).forEach((r, i) => { const sc = r.filter(c => IMPORT_FIELDS.some(f => f[2].some(k => k[0] === '=' ? norm(c) === k.slice(1) : norm(c).includes(k)))).length; if (sc > best) { best = sc; hi = i; } });
