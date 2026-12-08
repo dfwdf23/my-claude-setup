@@ -29,19 +29,41 @@ func xmlEsc(s string) string {
 	return b.String()
 }
 
-func fillOdt(content string, vals map[string]string, units [][]string) string {
+var reOdtCell = regexp.MustCompile(`(?s)(<table:table-cell\b)(.*?</table:table-cell>)((?:<table:covered-table-cell/>)*)`)
+
+// spanRow: 줄 틀에 세로 합치기를 적용한다. span 0 = 윗칸에 합쳐짐, 2 이상 = 그만큼 아래로 합침.
+func spanRow(row string, span []int) string {
+	j := -1
+	return reOdtCell.ReplaceAllStringFunc(row, func(seg string) string {
+		j++
+		if j >= len(span) || span[j] == 1 {
+			return seg
+		}
+		m := reOdtCell.FindStringSubmatch(seg)
+		if span[j] <= 0 {
+			return "<table:covered-table-cell/>" + m[3]
+		}
+		return m[1] + ` table:number-rows-spanned="` + itoa(span[j]) + `"` + m[2] + m[3]
+	})
+}
+
+func fillOdt(content string, vals map[string]string, units [][]string, spans [][]int) string {
 	fill := func(s string, m map[string]string) string {
 		return reOdtKey.ReplaceAllStringFunc(s, func(k string) string { return xmlEsc(m[k[2:len(k)-2]]) })
 	}
 	if a, b := strings.Index(content, "<!--ROW-->"), strings.Index(content, "<!--/ROW-->"); a >= 0 && b > a {
 		row := content[a+len("<!--ROW-->") : b]
 		var rows strings.Builder
-		for _, u := range units {
+		for ui, u := range units {
 			m := map[string]string{}
 			for i, v := range u {
 				m["u"+itoa(i)] = v
 			}
-			rows.WriteString(fill(row, m))
+			one := row
+			if len(spans) == len(units) {
+				one = spanRow(row, spans[ui])
+			}
+			rows.WriteString(fill(one, m))
 		}
 		content = content[:a] + rows.String() + content[b+len("<!--/ROW-->"):]
 	}
@@ -54,6 +76,7 @@ func (s *Server) docODT(w http.ResponseWriter, r *http.Request) {
 		Name  string            `json:"name"`
 		Vals  map[string]string `json:"vals"`
 		Units [][]string        `json:"units"`
+		Spans [][]int           `json:"spans"`
 	}
 	if !readJSON(w, r, 1<<20, &in) {
 		return
@@ -94,7 +117,7 @@ func (s *Server) docODT(w http.ResponseWriter, r *http.Request) {
 			}
 			// 표를 담은 틀의 높이: 제목 5줄 + 자료 줄 + 합계 1줄(원본은 15줄에 9.992cm)
 			in.Vals["표높이"] = fmt.Sprintf("%.3fcm", float64(len(in.Units)+6)*0.6661)
-			data = []byte(fillOdt(string(data), in.Vals, in.Units))
+			data = []byte(fillOdt(string(data), in.Vals, in.Units, in.Spans))
 		}
 		// 크기·CRC를 머리에 미리 적는다(뒤에 붙이는 방식은 오피스 프로그램이 문서로 읽지 못한다).
 		fh := &zip.FileHeader{Name: f.Name, Method: f.Method, CRC32: crc32.ChecksumIEEE(data), UncompressedSize64: uint64(len(data))}

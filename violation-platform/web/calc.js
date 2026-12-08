@@ -105,7 +105,7 @@ function calcReport(c, R) {
 
 function viewCalc() {
   const c = CALC;
-  const fromCase = k => { c.caseId = k.id; c.owner = k.owner || ''; c.addr = fullAddr(k.address); const a = (k.units || []).filter(u => !u.fixed).reduce((s, u) => s + (parseFloat(String(u.area).replace(/,/g, '')) || 0), 0) || ((k.units || []).length ? 0 : +k.area); if (a) c.area = String(xfix(a)); };
+  const fromCase = k => { c.caseId = k.id; c.owner = k.owner || ''; c.addr = fullAddr(k.address); const a = (k.units || []).filter(u => !u.fixed && isViol(u)).reduce((s, u) => s + (parseFloat(String(u.area).replace(/,/g, '')) || 0), 0) || ((k.units || []).length ? 0 : +k.area); if (a) c.area = String(xfix(a)); };
   if (S.calcCase) { const k = S.cases.find(x => x.id === S.calcCase); if (k) fromCase(k); S.calcCase = null; }
   const res = h('div', { class: 'result num' }), sub = h('div', { class: 'small muted', style: 'margin-top:6px' }), lines = h('ol', { class: 'calclines' }), mid = h('dl', { class: 'kv', style: 'margin-top:18px' });
   const areaLab = h('span', {}), dirNote = h('p', { class: 'note', style: 'margin:0 0 14px' }, '시가표준액을 직접 입력했으므로 아래 산정 항목과 요율·가중·감경·특례는 쓰지 않고, 별표 15 비율(위반사유)만 곱합니다.');

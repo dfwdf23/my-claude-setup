@@ -36,15 +36,16 @@ type HistoryItem struct {
 
 // Unit: 공문의 "동(층)별개요" 한 줄
 type Unit struct {
-	Kind      string `json:"kind"` // 구분(기존·증축 등)
-	Dong      string `json:"dong"`
-	Floor     string `json:"floor"`
-	Use       string `json:"use"`
-	Structure string `json:"structure"`
-	Area      string `json:"area"`
-	Year      string `json:"year"` // 행위년도
-	Note      string `json:"note"`
-	Fixed     string `json:"fixed,omitempty"` // 이 줄이 시정된 날짜(일부 시정)
+	Kind      string   `json:"kind"` // 구분(기존·증축 등)
+	Dong      string   `json:"dong"`
+	Floor     string   `json:"floor"`
+	Use       string   `json:"use"`
+	Structure string   `json:"structure"`
+	Area      string   `json:"area"`
+	Year      string   `json:"year"` // 행위년도
+	Note      string   `json:"note"`
+	Fixed     string   `json:"fixed,omitempty"` // 이 줄이 시정된 날짜(일부 시정)
+	M         []string `json:"m,omitempty"`     // 윗줄과 세로로 합친 칸(kind·dong·floor·use·structure·area·year·note)
 }
 
 type Attachment struct {

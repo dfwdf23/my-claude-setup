@@ -70,7 +70,14 @@ const FLOW = [['prior', '사전통지'], ['order', '시정명령'], ['urge', '�
 const nextDoc = c => CLOSED.includes(c.stage) ? null : ({ 사전통지: 'order', 시정명령: 'urge', 시정촉구: 'notice', 부과예고: 'levy', '이행강제금 부과': 'notice' })[c.stage] || 'prior';
 const dongShort = c => { const d = String(c.dong || '').trim() || ((/(\S+(?:읍|면|동))(?:\s|$)/.exec(c.address || '') || [])[1] || ''); return d.replace(/(읍|면)$/, ''); };
 const nameTag = n => { n = String(n || '').trim(); return !n ? '' : n.length >= 3 ? n.slice(0, -1) + '#' : n[0] + '#'; };
-const unitSum = us => { const t = us.reduce((s, u) => s + (parseFloat(String(u.area).replace(/,/g, '')) || 0), 0); return t ? (+t.toFixed(2)).toLocaleString('ko-KR', { maximumFractionDigits: 2 }) : ''; };
+// 합계는 위반 부분만: 구분이 '기존'인 줄(적법한 기존 건축물)은 넣지 않는다
+// 세로로 합친 칸: 줄의 m 에 열 이름이 있으면 그 칸은 윗줄 칸에 합쳐진 것이다
+const groupTop = (us, r, k) => { while (r > 0 && (us[r].m || []).includes(k)) r--; return r; };
+const groupEnd = (us, r, k) => { while (r + 1 < us.length && (us[r + 1].m || []).includes(k)) r++; return r; };
+// 줄마다 8칸의 세로 폭: 0 = 윗칸에 합쳐짐, n = 아래로 n줄 차지
+const unitSpans = us => us.map((u, i) => UNIT_COLS.map(([k]) => i > 0 && (u.m || []).includes(k) ? 0 : groupEnd(us, i, k) - i + 1));
+const isViol = u => String(u.kind || '').trim() !== '기존';
+const unitSum = us => { const t = us.filter((u, i) => isViol(u) && !(i > 0 && (u.m || []).includes('area'))).reduce((s, u) => s + (parseFloat(String(u.area).replace(/,/g, '')) || 0), 0); return t ? (+t.toFixed(2)).toLocaleString('ko-KR', { maximumFractionDigits: 2 }) : ''; };
 function fillDocFromCase(c, keepType) {
   // 바로 앞 단계 공문(사전통지 → 시정명령 → 2차 …)의 문서번호·시행일이 1번 문장에 들어간다
   const prior = [...c.history].filter(x => ['사전통지', '시정명령', '시정촉구'].includes(x.kind)).sort((a, b) => String(a.date).localeCompare(String(b.date))).pop();
@@ -107,7 +114,7 @@ function unitTable(map, hl) {
   const on = k => hl && hl.has(k) ? ' cur' : '';
   return h('div', { class: 'utable' }, h('div', {}, '가. 위반건축물 내용'), h('div', {}, '  - 대지위치 : ', h('span', { class: 'fv' + on('대지위치') }, map.대지위치 || '____')), h('div', {}, '  - 지역지구 : ', h('span', { class: 'fv' + on('지역지구') }, map.지역지구 || '____')), h('div', {}, '  - 동(층)별개요'),
     h('table', { class: on('표').trim() }, h('thead', {}, h('tr', {}, UNIT_COLS.map(([, n]) => h('th', {}, n)))),
-      h('tbody', {}, docUnits().map(u => h('tr', {}, UNIT_COLS.map(([k]) => h('td', {}, u[k])))), h('tr', {}, h('td', { colspan: 5 }, '합 계'), h('td', {}, unitSum(DOCF.units)), h('td', {}), h('td', {})))));
+      h('tbody', {}, (us => { const sp = unitSpans(us); return us.map((u, i) => h('tr', {}, UNIT_COLS.map(([k], j) => sp[i][j] === 0 ? null : h('td', { rowspan: sp[i][j] }, u[k])))); })(docUnits()), h('tr', {}, h('td', { colspan: 5 }, '합 계'), h('td', {}, unitSum(DOCF.units)), h('td', {}), h('td', {})))));
 }
 function buildPaper(hl) {
   const t = tpl(DOCF.type), { map } = docValues(), parts = String(t.body).split('{{표}}');
@@ -154,10 +161,10 @@ function guessFix(text, units) {
   const picks = units.map((u, i) => u.fixed ? false : any ? hit[i] : (done && !partial));
   return { date, partial, done, picks };
 }
-async function importFixDoc(caseId) {
+async function importFixDoc(caseId, pre) {
   const c0 = S.cases.find(x => x.id === caseId); if (!c0) return;
   const file = h('input', { type: 'file', accept: '.pdf,.hwp,.hwpx,.odt,.docx,.txt' });
-  const picked = await modal({ title: '시정완료·일부시정 문서 넣기', body: h('div', {}, h('p', { style: 'margin-top:0' }, '시정 확인 공문이나 결과 보고(PDF, 한글 hwp·hwpx, odt, docx)를 선택하세요. 파일은 이 건의 첨부로 보관하고, 내용을 읽어 시정된 부분을 찾아 드립니다.'), file),
+  const picked = pre || await modal({ title: '시정완료·일부시정 문서 넣기', body: h('div', {}, h('p', { style: 'margin-top:0' }, '시정 확인 공문이나 결과 보고(PDF, 한글 hwp·hwpx, odt, docx)를 선택하세요. 파일은 이 건의 첨부로 보관하고, 내용을 읽어 시정된 부분을 찾아 드립니다.'), file),
     buttons: [{ label: '취소', value: null }, { label: '읽기', cls: 'pri', onclick: () => file.files[0] || (toast('파일을 선택해 주세요', true), false) }] });
   if (!picked) return;
   let text = '', note = '';
@@ -232,15 +239,39 @@ function viewDocs() {
     const { map } = docValues(), title = fillTpl(tpl(f.type).title, map);
     const vals = { 머리말: S.set.slogan || '', 수신: docRecv(), 제목: title, 관련문서: map.관련문서, 지번: map.지번, 조항: map.조항, 기한: map.시정기한, 대지위치: map.대지위치, 지역지구: map.지역지구, 합계: unitSum(f.units),
       건축주: f.owner, 건축주주소: f.ownerAddr, 시행번호: f.docNo ? `${S.set.dept}-${f.docNo}` : '', 전화: S.set.tel || '', 팩스: S.set.fax || '', 전자우편: S.set.email || '' };
-    try { const n = await download('/api/doc/odt', { type: f.type, name: title.replace(/#/g, ''), vals, units: docUnits().map(u => UNIT_COLS.map(([k]) => String(u[k] ?? ''))) }, '공문.odt'); toast(`양식 파일 저장: ${n}`); } catch (e) { fail(e); }
+    try { const n = await download('/api/doc/odt', { type: f.type, name: title.replace(/#/g, ''), vals, units: docUnits().map(u => UNIT_COLS.map(([k]) => String(u[k] ?? ''))), spans: unitSpans(docUnits()) }, '공문.odt'); toast(`양식 파일 저장: ${n}`); } catch (e) { fail(e); }
   };
+  // 동(층)별개요 편집: 칸을 Ctrl+클릭으로 여러 개 고른 뒤 "칸 합치기"를 누르면 같은 열의 이어진 칸이 세로로 합쳐진다.
+  const usel = new Set();
   const unitEditor = () => { const box = h('div', { class: 'uedit' });
-    const draw = () => box.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, UNIT_COLS.map(([, n]) => h('th', {}, n)), h('th', {}, '시정일'), h('th', {}))),
-      h('tbody', {}, f.units.map((u, i) => h('tr', {}, UNIT_COLS.map(([k, n, ph]) => h('td', {}, h('input', { type: 'text', value: u[k], placeholder: ph, 'aria-label': `${i + 1}번째 줄 ${n}`, oninput: e => { u[k] = e.target.value; sum.textContent = unitSum(f.units) || '-'; redraw(); } }))),
-        h('td', {}, h('input', { type: 'date', value: u.fixed || '', title: '이 줄이 시정된 날(일부 시정). 넣으면 비고에 시정완료로 적힙니다', 'aria-label': `${i + 1}번째 줄 시정일`, onchange: e => { const was = u.fixed; u.fixed = e.target.value; if (u.fixed && (!u.note || u.note === fixNote(was))) u.note = fixNote(u.fixed); else if (!u.fixed && u.note === fixNote(was)) u.note = ''; draw(); redraw(); } })),
-        h('td', {}, h('button', { class: 'x', 'aria-label': `${i + 1}번째 줄 삭제`, onclick: () => { f.units.splice(i, 1); if (!f.units.length) f.units.push(blankUnit()); draw(); redraw(); } }, '×')))))),
-      h('div', { class: 'row', style: 'margin-top:8px;justify-content:space-between' }, h('button', { class: 'btn sm', onclick: () => { const p = f.units[f.units.length - 1] || {}; f.units.push({ ...blankUnit(), kind: p.kind || '', use: p.use || '', structure: p.structure || '' }); draw(); redraw(); } }, '+ 줄 추가'), h('span', { class: 'small' }, f.units.some(u => u.fixed) ? `시정된 줄 ${f.units.filter(u => u.fixed).length}개(비고에 표시) · ` : '', '위반면적 합계 ', sum, '㎡')));
-    const sum = h('b', {}, unitSum(f.units) || '-'); draw(); return box; };
+    const sum = h('b', {}, unitSum(f.units) || '-');
+    const changed = () => { sum.textContent = unitSum(f.units) || '-'; redraw(); };
+    const merge = () => { let n = 0;
+      for (const [k] of UNIT_COLS) { const rows = [...usel].filter(x => x.endsWith(':' + k)).map(x => +x.split(':')[0]).sort((a, b) => a - b);
+        for (let a = 0; a < rows.length; a++) { let b = a; while (b + 1 < rows.length && rows[b + 1] <= groupEnd(f.units, rows[b], k) + 1) b++;
+          const top = groupTop(f.units, rows[a], k), end = groupEnd(f.units, rows[b], k);
+          for (let r = top + 1; r <= end; r++) { const u = f.units[r]; if (!(u.m || []).includes(k)) { u.m = [...(u.m || []), k]; n++; } u[k] = f.units[top][k]; }
+          a = b; } }
+      usel.clear(); if (!n) toast('같은 열에서 위아래로 이어진 칸을 두 개 이상 Ctrl+클릭으로 고른 뒤 눌러 주세요', true); draw(); changed(); };
+    const split = () => { let n = 0;
+      for (const x of usel) { const [r, k] = [+x.split(':')[0], x.split(':')[1]], top = groupTop(f.units, r, k), end = groupEnd(f.units, r, k);
+        for (let q = top + 1; q <= end; q++) { f.units[q].m = (f.units[q].m || []).filter(y => y !== k); n++; } }
+      usel.clear(); if (!n) toast('합쳐진 칸을 Ctrl+클릭으로 고른 뒤 눌러 주세요', true); draw(); changed(); };
+    const delRow = i => { const u = f.units[i], nx = f.units[i + 1];
+      if (nx) nx.m = (nx.m || []).filter(k => (u.m || []).includes(k)); // 합친 칸의 맨 윗줄을 지우면 다음 줄이 맨 윗줄이 된다
+      f.units.splice(i, 1); if (!f.units.length) f.units.push(blankUnit()); usel.clear(); draw(); changed(); };
+    const draw = () => { const sp = unitSpans(f.units);
+      box.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, UNIT_COLS.map(([, n]) => h('th', {}, n)), h('th', {}, '시정일'), h('th', {}))),
+        h('tbody', {}, f.units.map((u, i) => h('tr', {}, UNIT_COLS.map(([k, n, ph], j) => sp[i][j] === 0 ? null : h('td', { rowspan: sp[i][j], class: (usel.has(i + ':' + k) ? 'sel' : '') + (sp[i][j] > 1 ? ' mg' : ''),
+            onmousedown: e => { if (e.ctrlKey || e.metaKey) { e.preventDefault(); const key = i + ':' + k; usel.has(key) ? usel.delete(key) : usel.add(key); draw(); } } },
+            h('input', { type: 'text', value: u[k], placeholder: ph, 'aria-label': `${i + 1}번째 줄 ${n}`, oninput: e => { u[k] = e.target.value; for (let q = i + 1; q <= groupEnd(f.units, i, k); q++) f.units[q][k] = u[k]; changed(); } }))),
+          h('td', {}, h('input', { type: 'date', value: u.fixed || '', title: '이 줄이 시정된 날(일부 시정). 넣으면 비고에 시정완료로 적힙니다', 'aria-label': `${i + 1}번째 줄 시정일`, onchange: e => { const was = u.fixed; u.fixed = e.target.value; if (u.fixed && (!u.note || u.note === fixNote(was))) u.note = fixNote(u.fixed); else if (!u.fixed && u.note === fixNote(was)) u.note = ''; draw(); changed(); } })),
+          h('td', {}, h('button', { class: 'x', 'aria-label': `${i + 1}번째 줄 삭제`, onclick: () => delRow(i) }, '×')))))),
+        h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { class: 'btn sm', onclick: () => { const p = f.units[f.units.length - 1] || {}; f.units.push({ ...blankUnit(), kind: p.kind || '', use: p.use || '', structure: p.structure || '' }); draw(); changed(); } }, '+ 줄 추가'),
+          h('button', { class: 'btn sm', disabled: usel.size < 2, onclick: merge }, `칸 합치기${usel.size ? ` (${usel.size}칸 선택)` : ''}`), h('button', { class: 'btn sm', disabled: !usel.size, onclick: split }, '합치기 풀기'),
+          h('span', { style: 'flex:1' }), h('span', { class: 'small' }, f.units.some(u => u.fixed) ? `시정된 줄 ${f.units.filter(u => u.fixed).length}개 · ` : '', '위반면적 합계 ', sum, '㎡')),
+        h('p', { class: 'small muted', style: 'margin:6px 0 0' }, 'Ctrl 키를 누른 채 칸을 클릭해 여러 칸을 고르면 세로로 합칠 수 있습니다(예: 구분 “증축”을 여러 줄에 걸쳐 한 칸으로).')); };
+    draw(); return box; };
   // ── 한 칸씩 입력: 지금 칸만 펼치고, 채운 칸은 한 줄 요약으로 접는다. 오른쪽 미리보기에는 지금 칸이 들어가는 자리가 표시된다. ──
   const typeSel = sel(Object.entries(DOCS).map(([k, d]) => [k, d.name]), f.type); typeSel.addEventListener('input', () => { f.type = typeSel.value; render(); });
   const periodSel = () => bind('period', sel([['10', '10일'], ['15', '15일'], ['20', '20일'], ['30', '30일'], ['60', '60일'], ['90', '90일'], ['0', '기한 직접 지정']], f.period));
@@ -298,7 +329,7 @@ function viewDocs() {
     h('p', { class: 'note', style: 'margin:14px 0 0' }, odt ? '양식 파일(.odt)은 보내주신 기안문 틀 그대로이며 제목·1번·2번·가·나·다 항목만 바뀝니다. 한글이나 온나라 문서편집기에서 열어 쓰세요. 오른쪽은 내용 확인용 미리보기입니다.'
       : '이 종류는 아직 실제 양식을 받지 못해 임시 문안입니다. 문안은 설정 › 공문 문안에서 직접 고칠 수 있습니다.')));
   drawSteps(false);
-  return [header('공문 생성', '한 칸씩 채우면 오른쪽 공문에 바로 반영됩니다. 대상 건을 고르면 절차 단계와 이전 공문도 함께 보입니다.'), h('div', { class: 'docwrap' }, left, paperBox)];
+  return [header('공문 생성', '한 칸씩 채우면 오른쪽 공문에 바로 반영됩니다. 대상 건을 고르면 절차 단계와 이전 공문도 함께 보입니다.', h('button', { class: 'btn', onclick: importGongmun }, '기존 공문 가져오기 (파일·폴더)')), h('div', { class: 'docwrap' }, left, paperBox)];
 }
 const caseLabel = c => { // 관리번호·지번·건축주가 모두 같은 건이 있으면 번호를 붙여 구분한다
   const base = `${c.mgmtNo} | ${c.address} | ${c.owner || '-'}`;
@@ -323,8 +354,7 @@ function viewData() {
     + (r.deletedList.length ? `\n   ⚠ 내 대장에서 삭제되는 건: ${r.deletedList.slice(0, 5).join(', ')}${r.deletedList.length > 5 ? ' 외' : ''}` : '')
     + (r.suspected.length ? `\n   ⚠ 같은 지번이 이미 있어 중복이 의심되는 건 ${r.suspected.length}건: ${r.suspected.slice(0, 5).join(', ')}${r.suspected.length > 5 ? ' 외' : ''}` : '');
   const send = (f, dry) => { const fd = new FormData(); fd.append('file', f); return api('POST', '/api/import/bundle' + (dry ? '?dry=1' : ''), fd); };
-  const file = h('input', { type: 'file', accept: '.vbx', multiple: true, hidden: true, onchange: async e => {
-    const files = [...e.target.files]; e.target.value = '';
+  const mergeFiles = async files => {
     if (!files.length) return;
     // 1) 미리보기: 무엇이 바뀌는지 먼저 보여 주고 확인받는다.
     const pre = [], good = [];
@@ -337,7 +367,9 @@ function viewData() {
     try { await load(); } catch (err) { fail(err); }
     render();
     modal({ title: '합치기 결과', body: lines.join('\n\n'), buttons: [{ label: '확인', cls: 'pri', value: true }] });
-  } });
+  };
+  const file = h('input', { type: 'file', accept: '.vbx', multiple: true, hidden: true, onchange: e => { const files = [...e.target.files]; e.target.value = ''; mergeFiles(files); } });
+  if (S.dropBundles) { const fs = S.dropBundles; S.dropBundles = null; setTimeout(() => mergeFiles(fs)); } // 끌어다 놓은 합치기 파일
   return [header('자료 합치기 · 백업', '담당자별 자료를 파일로 주고받아 하나로 합치고, 실수에 대비해 되돌릴 수 있습니다.'),
     h('div', { class: 'grid g2', style: 'margin-bottom:16px' },
       h('div', { class: 'card' }, h('h3', {}, '① 내 자료 내보내기'), h('p', { class: 'small muted', style: 'margin-top:-4px' }, '대장 전체(이력·이행강제금·첨부파일 포함)를 파일 하나(.vbx)로 저장합니다. 이 파일을 취합 담당자에게 전달하세요.'),
@@ -416,9 +448,9 @@ function toDate(v) {
   if (!m || +m[2] < 1 || +m[2] > 12 || +m[3] < 1 || +m[3] > 31) return '';
   return `${m[1]}-${pad(+m[2])}-${pad(+m[3])}`;
 }
-async function importExcel() {
+async function importExcel(pre) {
   const file = h('input', { type: 'file', accept: '.xlsx,.xlsm' });
-  const picked = await modal({ title: '엑셀 대장 가져오기', body: h('div', {}, h('p', { style: 'margin-top:0' }, '쓰시던 위반건축물 대장 엑셀(.xlsx, .xlsm)을 선택하세요. 적발현황 양식은 자동으로 인식하고, 그 밖의 양식은 다음 화면에서 어느 열이 어떤 항목인지 확인한 뒤 가져옵니다.'), file),
+  const picked = pre || await modal({ title: '엑셀 대장 가져오기', body: h('div', {}, h('p', { style: 'margin-top:0' }, '쓰시던 위반건축물 대장 엑셀(.xlsx, .xlsm)을 선택하세요. 적발현황 양식은 자동으로 인식하고, 그 밖의 양식은 다음 화면에서 어느 열이 어떤 항목인지 확인한 뒤 가져옵니다.'), file),
     buttons: [{ label: '취소', value: null }, { label: '다음', cls: 'pri', onclick: () => file.files[0] || (toast('파일을 선택해 주세요', true), false) }] });
   if (!picked) return;
   let data;

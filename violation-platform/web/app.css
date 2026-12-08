@@ -288,3 +288,12 @@ label.f,div.f{font-weight:500;color:var(--ink2)}
 .paper .fv.cur,.paper table.cur{background:#ffe9cf;box-shadow:0 0 0 3px #ffe9cf;border-radius:2px}
 .paper .fv.empty.cur{color:#b25e00}
 @media print{.paper .fv.cur,.paper table.cur{background:none;box-shadow:none}}
+
+.uedit td.sel{background:#ffe9cf;box-shadow:inset 0 0 0 2px #f2b170}
+.uedit td.mg{vertical-align:middle;background:var(--fill)}
+.uedit td{border:1px solid var(--line2)}
+
+/* 끌어다 놓기 */
+#dropveil{position:fixed;inset:0;z-index:90;background:rgba(37,110,244,.08);display:grid;place-items:center;pointer-events:none;padding:24px}
+#dropveil>div{border:2px dashed var(--pri);background:rgba(255,255,255,.94);border-radius:14px;padding:34px 56px;text-align:center;display:grid;gap:6px}
+#dropveil b{font-size:20px;font-weight:600}#dropveil span{color:var(--ink2);font-size:14px}

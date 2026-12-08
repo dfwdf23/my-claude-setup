@@ -57,7 +57,14 @@ func (s *Server) extractText(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": false, "text": "", "note": err.Error()})
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "text": clip(text)})
+	res := map[string]any{"ok": true, "text": clip(text)}
+	if extOf(hdr.Filename) == "odt" {
+		func() {
+			defer func() { recover() }()
+			res["tables"], res["merged"] = odtTables(data)
+		}()
+	}
+	writeJSON(w, 200, res)
 }
 
 // extractDoc: 조작된 파일이 프로그램을 죽이지 못하도록 패닉을 오류로 바꾼다.
