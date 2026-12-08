@@ -25,7 +25,7 @@ function viewLookup() {
       L.opened ? h('div', { class: 'card', style: 'margin-bottom:16px' }, h('h3', {}, '조회 창 리모컨'),
         L.remote ? h('p', { class: 'small muted', style: 'margin-top:-6px' }, `조회 창은 탭 ${S.set.sites.length}개가 한 창에 묶여 열립니다. 로그인(인증서)이 필요한 사이트는 직접 로그인한 뒤, 그 사이트의 주소 입력칸을 한 번 클릭해 두고 아래 버튼을 누르면 지번이 대신 입력됩니다.`)
           : h('div', { class: 'note warn', style: 'margin-bottom:10px' }, 'Edge/Chrome을 찾지 못해 기본 브라우저로 열었습니다. 이 경우 탭 자동입력(리모컨)은 쓸 수 없고, 지번은 복사되어 있으니 Ctrl+V로 붙여 넣으세요.'),
-        h('div', { class: 'sitecards' }, S.set.sites.map(s => h('div', { class: 'sitecard' }, h('b', {}, s.name), h('div', { class: 'u' }, s.url.includes('{주소}') ? '지번으로 바로 검색되어 열립니다' : '로그인 후 입력칸 클릭 → 지번 입력'),
+        h('div', { class: 'sitecards' }, S.set.sites.map(s => h('div', { class: 'sitecard' }, h('b', {}, s.name), h('div', { class: 'u' }, s.url.includes('{주소}') || (s.key === 'eum' && L.parcel) ? '지번으로 바로 검색되어 열립니다' : s.key === 'eum' && L.why ? L.why : '로그인 후 입력칸 클릭 → 지번 입력'),
           h('button', { class: 'btn sm', disabled: !L.remote, onclick: () => typeTo(s) }, '이 탭으로 가서 지번 입력'))))) : null,
       a ? h('div', { class: 'card' }, h('div', { class: 'row', style: 'margin-bottom:10px' }, h('h3', { style: 'margin:0;flex:1' }, `이 지번의 기존 위반 이력 — ${hits.length}건`),
         h('button', { class: 'btn sm pri', onclick: () => openDrawer(null, { address: input.value.trim(), source: '민원' }) }, '이 지번으로 신규 등록')),
@@ -38,9 +38,13 @@ function viewLookup() {
     S.lookupAddr = input.value;
     try { await navigator.clipboard.writeText(a); } catch {}
     try {
-      const r = await api('POST', '/api/lookup/open', { sites: S.set.sites.map(s => ({ key: s.key, url: siteURL(s, a), navigate: s.url.includes('{주소}') })) });
+      // 토지이음은 지번을 필지고유번호(PNU)로 바꿔 그 필지 화면을 바로 연다. 바꾸지 못하면 첫 화면을 연다.
+      const eum = S.set.sites.find(s => s.key === 'eum'); let parcel = null, why = '';
+      if (eum) { try { parcel = await api('POST', '/api/lookup/pnu', { addr: a, site: eum.url }); } catch (e) { why = e.message; } }
+      L.parcel = parcel; L.why = why;
+      const r = await api('POST', '/api/lookup/open', { sites: S.set.sites.map(s => s.key === 'eum' && parcel && parcel.url ? { key: s.key, url: parcel.url, navigate: true } : { key: s.key, url: siteURL(s, a), navigate: s.url.includes('{주소}') }) });
       L.opened = true; L.remote = r.remote;
-      toast('조회 창을 열었습니다 · 지번을 클립보드에 복사했습니다');
+      toast(parcel ? `조회 창을 열었습니다 · 토지이음은 ${parcel.name} ${parcel.lot} 필지 화면으로 열었습니다` : '조회 창을 열었습니다 · 지번을 클립보드에 복사했습니다' + (why ? ` (토지이음 자동 조회 안 됨: ${why})` : ''), !parcel && !!why);
     } catch (e) { fail(e); }
     drawOut();
   };

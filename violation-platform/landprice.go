@@ -147,7 +147,14 @@ func (s *Server) landPrice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 지난번에 본 필지의 값이 읽히지 않도록 토지이음 탭을 첫 화면으로 다시 연다.
-	remote, err := s.lookup.Open([]siteReq{{Key: "eum", URL: in.URL, Navigate: true}})
+	// 지번을 필지고유번호로 바꿀 수 있으면 그 필지 화면을 바로 연다(검색칸 입력이 필요 없다).
+	openURL, direct := in.URL, false
+	if p, err := resolvePNU(in.Addr); err == nil {
+		if u := eumParcelURL(in.URL, p.PNU); u != "" {
+			openURL, direct = u, true
+		}
+	}
+	remote, err := s.lookup.Open([]siteReq{{Key: "eum", URL: openURL, Navigate: true}})
 	if err != nil {
 		fail(w, 500, err.Error())
 		return
@@ -157,7 +164,10 @@ func (s *Server) landPrice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	time.Sleep(700 * time.Millisecond)
-	searchErr := s.lookup.landSearch(in.Addr, in.Selector)
+	var searchErr error
+	if !direct {
+		searchErr = s.lookup.landSearch(in.Addr, in.Selector)
+	}
 	deadline := time.Now().Add(60 * time.Second)
 	for time.Now().Before(deadline) {
 		select {

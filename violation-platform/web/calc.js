@@ -146,7 +146,7 @@ function viewCalc() {
   // 토지이음에서 개별공시지가 읽어오기: 조회용 창에 주소를 넣어 검색하고, 화면에 값이 뜨면 가져온다.
   const landNote = h('div', { class: 'small muted', style: 'margin-top:2px' }, c.landNote || '');
   const fetchLand = async () => {
-    const a = c.addr.trim(), site = (S.set.sites || []).find(x => x.key === 'eum');
+    const a = fullAddr(c.addr), site = (S.set.sites || []).find(x => x.key === 'eum');
     if (!a) return toast('물건지 주소를 먼저 입력해 주세요', true);
     if (!site) return toast('설정 › 조회 사이트에 토지이음이 없습니다', true);
     if (c.landBusy) return;
