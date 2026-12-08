@@ -56,36 +56,73 @@ function viewLookup() {
 }
 
 // ───────── 공문 생성 ─────────
-const DOCF = { type: 'order', docNo: '', owner: '', ownerAddr: '', address: '', desc: '', area: '', structure: '', use: '', date: '', period: '30', due: '', articles: [], amount: '', caseId: '' };
-function fillDocFromCase(c) {
-  Object.assign(DOCF, { caseId: c.id, owner: c.owner, ownerAddr: c.ownerAddr, address: fullAddr(c.address), desc: c.desc, area: c.area ? String(c.area) : '', structure: c.structure, use: c.use, articles: [...c.articles] });
+const blankUnit = () => ({ kind: '', dong: '', floor: '', use: '', structure: '', area: '', year: '', note: '' });
+const UNIT_COLS = [['kind', '구분', '증축'], ['dong', '동별', '1'], ['floor', '층별', '1'], ['use', '용도', '창고'], ['structure', '구조', '경량철골구조'], ['area', '위반면적(㎡)', ''], ['year', '행위년도', ''], ['note', '비고', '']];
+const DOCF = { type: 'prior', docNo: '', owner: '', ownerAddr: '', address: '', siteDesc: '', zone: '', tag: '', refNo: '', refDate: '', units: [blankUnit()], desc: '', area: '', structure: '', use: '', date: '', period: '30', due: '', articles: [], amount: '', caseId: '' };
+// 행정절차 순서: [공문 종류, 이력에 남는 이름]
+const FLOW = [['prior', '사전통지'], ['order', '시정명령'], ['urge', '시정촉구'], ['notice', '부과예고'], ['levy', '이행강제금 부과']];
+const nextDoc = c => CLOSED.includes(c.stage) ? null : ({ 사전통지: 'order', 시정명령: 'urge', 시정촉구: 'notice', 부과예고: 'levy', '이행강제금 부과': 'notice' })[c.stage] || 'prior';
+const dongShort = c => { const d = String(c.dong || '').trim() || ((/(\S+(?:읍|면|동))(?:\s|$)/.exec(c.address || '') || [])[1] || ''); return d.replace(/(읍|면)$/, ''); };
+const nameTag = n => { n = String(n || '').trim(); return !n ? '' : n.length >= 3 ? n.slice(0, -1) + '#' : n[0] + '#'; };
+const unitSum = us => { const t = us.reduce((s, u) => s + (parseFloat(String(u.area).replace(/,/g, '')) || 0), 0); return t ? (+t.toFixed(2)).toLocaleString('ko-KR', { maximumFractionDigits: 2 }) : ''; };
+function fillDocFromCase(c, keepType) {
+  const prior = [...c.history].filter(x => x.kind === '사전통지').sort((a, b) => String(a.date).localeCompare(String(b.date))).pop();
+  const units = (c.units || []).length ? structuredClone(c.units) : [{ ...blankUnit(), use: c.use || '', structure: c.structure || '', area: c.area ? String(c.area) : '' }];
+  Object.assign(DOCF, { caseId: c.id, owner: c.owner, ownerAddr: c.ownerAddr, address: fullAddr(c.address), siteDesc: c.siteDesc || '', zone: c.zone || '', tag: [dongShort(c), nameTag(c.owner)].filter(Boolean).join('-'), units,
+    refNo: prior ? ((/-(\d{2,})/.exec(prior.note || '') || [])[1] || '') : '', refDate: prior ? prior.date : '',
+    desc: c.desc, area: c.area ? String(c.area) : '', structure: c.structure, use: c.use, articles: [...c.articles] });
   const last = [...c.fines].sort((a, b) => b.round - a.round)[0];
   Object.assign(DOCF, { amount: last ? String(last.amount) : '', docNo: '', due: '' });
+  if (!keepType) { const n = nextDoc(c); if (n) DOCF.type = n; }
 }
 function docValues() {
   const f = DOCF, days = +f.period;
   const due = days ? addDays(f.date, days) : f.due;
   return { due, map: {
     기관명: S.set.org, 기관장: S.set.head, 담당부서: S.set.dept, 담당자: S.set.officer, 연락처: S.set.tel, 기관주소: S.set.orgAddr,
-    문서번호: f.docNo, 건축주: f.owner, 수신: f.owner, 건축주주소: f.ownerAddr, 대지위치: f.address, 위반내용: f.desc, 위반면적: f.area, 구조: f.structure, 용도: f.use,
+    문서번호: f.docNo, 건축주: f.owner, 수신: f.owner, 건축주주소: f.ownerAddr, 대지위치: f.siteDesc || f.address, 지번: f.address, 지역지구: f.zone, 제목꼬리: f.tag, 위반내용: f.desc, 위반면적: f.area, 구조: f.structure, 용도: f.use,
+    조항: f.articles.join(', '), 관련문서: `${S.set.org} ${S.set.dept}-${f.refNo || '____'}(${korDate(f.refDate) || '____'})`,
     위반조항: f.articles.length ? f.articles.map(a => '「건축법」 ' + a).join(', ') : '', 시행일자: korDate(f.date), 시정기간: days ? `통지일로부터 ${days}일 이내` : '지정 기한 내', 시정기한: korDate(due),
     이행강제금액: f.amount ? won(f.amount) : '',
   } };
 }
-const fillTpl = (text, map) => String(text).replace(/\{\{\s*([^}\s]+)\s*\}\}/g, (m, k) => k in map ? (map[k] || '____') : m);
+const fillTpl = (text, map) => String(text).replace(/\{\{\s*([^}\s]+)\s*\}\}/g, (m, k) => k === '표' ? m : k in map ? (map[k] || '____') : m);
+const docRecv = () => (DOCF.owner || '____') + ' 귀하' + (DOCF.ownerAddr ? ` (${DOCF.ownerAddr})` : '');
+const docUnits = () => DOCF.units.filter(u => UNIT_COLS.some(([k]) => String(u[k] || '').trim()));
+function unitTable(map) {
+  return h('div', { class: 'utable' }, h('div', {}, '가. 위반건축물 내용'), h('div', {}, `  - 대지위치 : ${map.대지위치 || '____'}`), h('div', {}, `  - 지역지구 : ${map.지역지구 || '____'}`), h('div', {}, '  - 동(층)별개요'),
+    h('table', {}, h('thead', {}, h('tr', {}, UNIT_COLS.map(([, n]) => h('th', {}, n)))),
+      h('tbody', {}, docUnits().map(u => h('tr', {}, UNIT_COLS.map(([k]) => h('td', {}, u[k])))), h('tr', {}, h('td', { colspan: 5 }, '합 계'), h('td', {}, unitSum(DOCF.units)), h('td', {}), h('td', {})))));
+}
 function buildPaper() {
-  const t = tpl(DOCF.type), { map } = docValues();
+  const t = tpl(DOCF.type), { map } = docValues(), parts = fillTpl(t.body, map).split('{{표}}');
   return h('div', { class: 'paper' },
     h('div', { class: 'org' }, S.set.org),
-    h('div', { class: 'meta' }, h('div', {}, h('b', {}, '수신'), h('span', {}, (DOCF.owner || '____') + ' 귀하' + (DOCF.ownerAddr ? ` (${DOCF.ownerAddr})` : ''))), h('div', {}, h('b', {}, '(경유)'), h('span', {})), h('div', { class: 'title-line' }, h('b', {}, '제목'), h('span', {}, fillTpl(t.title, map)))),
-    h('div', { class: 'body' }, fillTpl(t.body, map)),
+    h('div', { class: 'meta' }, h('div', {}, h('b', {}, '수신'), h('span', {}, docRecv())), h('div', {}, h('b', {}, '(경유)'), h('span', {})), h('div', { class: 'title-line' }, h('b', {}, '제목'), h('span', {}, fillTpl(t.title, map)))),
+    h('div', { class: 'body' }, parts.flatMap((p, i) => i ? [unitTable(map), p.replace(/^\n/, '')] : [p.replace(/\n$/, '')])),
     h('div', { class: 'sign' }, S.set.head),
     h('div', { class: 'foot' }, h('div', {}, `담당 ${S.set.officer || '____'}   ${S.set.dept}`), h('div', {}, `시행 ${S.set.dept}-${DOCF.docNo || '____'} (${korDate(DOCF.date)})`), h('div', {}, [S.set.orgAddr, S.set.tel && '전화 ' + S.set.tel].filter(Boolean).join(' / '))));
+}
+// 대상 건의 행정절차 진행 현황: 지금 단계, 이전에 보낸 공문, 다음 공문을 만들었는지
+function flowPanel(c) {
+  const hist = [...c.history].sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  const of = kind => hist.filter(x => x.kind === kind), nd = nextDoc(c), cur = FLOW.findIndex(([, k]) => k === c.stage);
+  const sent = hist.filter(x => FLOW.some(([, k]) => k === x.kind)).reverse();
+  return h('div', { class: 'card flow' },
+    h('div', { class: 'row', style: 'justify-content:space-between' }, h('h3', { style: 'margin:0' }, '행정절차 진행 현황'), h('span', {}, '현재 단계 ', h('span', { class: 'chip ' + stageCls(c.stage) }, c.stage), c.dueDate && !CLOSED.includes(c.stage) ? h('span', { class: 'small muted' }, ` 기한 ${c.dueDate} `) : null, ddayEl(c))),
+    h('ol', { class: 'steps' }, FLOW.map(([type, kind], i) => { const done = of(kind), last = done[done.length - 1];
+      return h('li', { class: (done.length ? 'done' : '') + (i === cur ? ' cur' : '') + (nd === type ? ' next' : '') },
+        h('b', {}, kind === '이행강제금 부과' ? '부과' : kind), h('span', { class: 'small' }, done.length ? `생성 ${last.date}${done.length > 1 ? ` (${done.length}회)` : ''}` : '미생성'),
+        nd === type ? h('button', { class: 'btn sm pri', onclick: () => { fillDocFromCase(c); render(); } }, DOCF.type === type ? '작성 중' : '다음 작성') : null); })),
+    CLOSED.includes(c.stage) ? h('p', { class: 'small muted', style: 'margin:10px 0 0' }, '종결된 건입니다. 다음 단계 공문이 없습니다.') : null,
+    h('div', { class: 'small', style: 'font-weight:600;color:var(--ink2);margin:14px 0 4px' }, '이전 공문'),
+    sent.length ? h('ul', { class: 'sent' }, sent.slice(0, 8).map(x => h('li', {}, h('span', { class: 'num muted' }, x.date), h('b', {}, x.kind), h('span', {}, [x.note, x.due && `기한 ${x.due}`].filter(Boolean).join(' · ')))))
+      : h('p', { class: 'small muted', style: 'margin:0' }, '아직 보낸 공문 기록이 없습니다. 공문을 만든 뒤 “대장에 반영”을 누르면 여기에 쌓입니다.'));
 }
 function viewDocs() {
   if (!DOCF.date) DOCF.date = today();
   if (S.docCase) { const c = S.cases.find(x => x.id === S.docCase); if (c) fillDocFromCase(c); S.docCase = null; }
-  const f = DOCF, paperBox = h('div', { class: 'paperbox' });
+  const f = DOCF, paperBox = h('div', { class: 'paperbox' }), isOdt = () => !!DOCS[f.type].odt;
   const dueInput = h('input', { type: 'date', oninput: e => { f.due = e.target.value; redraw(); } });
   const dueLabel = h('span', {});
   const amountField = field('이행강제금액(원)', h('input', { type: 'number', min: 0, step: 10, value: f.amount, oninput: e => { f.amount = e.target.value; redraw(); } }));
@@ -101,39 +138,71 @@ function viewDocs() {
   }
   const bind = (k, el) => { el.addEventListener('input', () => { f[k] = el.value; redraw(); }); return el; };
   const tin = (k, ph) => bind(k, h('input', { type: 'text', value: f[k], placeholder: ph || '' }));
-  const listId = 'caseList';
-  const pick = h('input', { type: 'text', list: listId, placeholder: '관리번호·지번·건축주로 찾기', value: (() => { const c = S.cases.find(x => x.id === f.caseId); return c ? caseLabel(c) : ''; })(),
-    oninput: e => { const c = S.cases.find(x => caseLabel(x) === e.target.value); if (c) { fillDocFromCase(c); render(); } else f.caseId = ''; } });
+  const listId = 'caseList', picked = S.cases.find(x => x.id === f.caseId);
+  const pick = h('input', { type: 'text', list: listId, placeholder: '관리번호·지번·건축주로 찾기', value: picked ? caseLabel(picked) : '',
+    oninput: e => { const c = S.cases.find(x => caseLabel(x) === e.target.value); if (c) { fillDocFromCase(c); render(); } else if (f.caseId) { f.caseId = ''; render(); } } });
   const record = async () => {
     const c = S.cases.find(x => x.id === f.caseId);
     if (!c) return toast('대장에서 대상 건을 먼저 선택해 주세요', true);
     const d = DOCS[f.type], { due } = docValues();
-    const msg = `${c.mgmtNo} ${c.address}\n\n· 처분 이력에 “${d.name}” (${f.date}) 추가\n· 처리단계 → ${d.stage}\n· 시정기한 → ${due || '(변경 없음)'}`;
+    const msg = `${c.mgmtNo} ${c.address}\n\n· 처분 이력에 “${d.name}” (${f.date}) 추가\n· 처리단계 → ${d.stage}\n· 시정기한 → ${due || '(변경 없음)'}` + (isOdt() ? '\n· 건축주 주소·지역지구·동(층)별개요 저장 (다음 공문에서 그대로 사용)' : '');
     if (!(await confirmBox('대장에 반영할까요?', msg, '반영'))) return;
     const n = structuredClone(c);
-    n.history.push({ id: uid(), date: f.date, kind: HKINDS.includes(d.stage) ? d.stage : d.name, note: [f.docNo && `${S.set.dept}-${f.docNo}`, due && `${d.dueLabel} ${due}`].filter(Boolean).join(' · ') });
+    const it = { id: uid(), date: f.date, kind: HKINDS.includes(d.stage) ? d.stage : d.name, note: f.docNo ? `${S.set.dept}-${f.docNo}` : '' };
+    if (due) it.due = due;
+    n.history.push(it);
     n.stage = d.stage; if (due) n.dueDate = due;
     n.articles = [...f.articles];
+    if (isOdt()) { n.owner = f.owner; n.ownerAddr = f.ownerAddr; n.zone = f.zone; n.siteDesc = f.siteDesc; n.units = structuredClone(docUnits()); const a = parseFloat(unitSum(f.units).replace(/,/g, '')); if (a) n.area = a; }
     try { await saveCase(n); toast('대장에 반영했습니다'); render(); } catch (e) { fail(e); }
   };
   const printDoc = () => { $('#printArea').replaceChildren(buildPaper()); window.print(); };
-  const copyDoc = async () => { const t = tpl(f.type), { map } = docValues(); try { await navigator.clipboard.writeText(`제목  ${fillTpl(t.title, map)}\n\n${fillTpl(t.body, map)}`); toast('제목과 본문을 복사했습니다 · 한글/온나라에 붙여 넣으세요'); } catch { toast('복사에 실패했습니다', true); } };
-  const left = h('div', { class: 'card' }, h('div', { class: 'form' },
-    field('대상 건 (대장에서 불러오기)', [pick, h('datalist', { id: listId }, caseOptions())], 'full'),
-    field('공문 종류', bind('type', sel(Object.entries(DOCS).map(([k, d]) => [k, d.name]), f.type)), 'full'),
+  const textOf = () => { const t = tpl(f.type), { map } = docValues(); const tbl = ['가. 위반건축물 내용', `  - 대지위치 : ${map.대지위치}`, `  - 지역지구 : ${map.지역지구}`, '  - 동(층)별개요', UNIT_COLS.map(c => c[1]).join('\t'), ...docUnits().map(u => UNIT_COLS.map(([k]) => u[k]).join('\t')), `합 계\t\t\t\t\t${unitSum(f.units)}`].join('\n');
+    return `제목  ${fillTpl(t.title, map)}\n\n${fillTpl(t.body, map).replace('{{표}}', tbl)}`; };
+  const copyDoc = async () => { try { await navigator.clipboard.writeText(textOf()); toast('제목과 본문을 복사했습니다 · 한글/온나라에 붙여 넣으세요'); } catch { toast('복사에 실패했습니다', true); } };
+  const saveOdt = async () => {
+    if (!f.owner.trim() || !f.address.trim()) return toast('건축주와 지번을 입력해 주세요', true);
+    if (!f.articles.length) return toast('건축법 위반조항을 선택해 주세요', true);
+    if (f.type === 'order' && !f.refNo.trim()) return toast('사전통지 문서번호를 입력해 주세요(1번 문장에 들어갑니다)', true);
+    const { map } = docValues(), title = fillTpl(tpl(f.type).title, map);
+    const vals = { 머리말: S.set.slogan || '', 수신: docRecv(), 제목: title, 관련문서: map.관련문서, 지번: map.지번, 조항: map.조항, 기한: map.시정기한, 대지위치: map.대지위치, 지역지구: map.지역지구, 합계: unitSum(f.units),
+      건축주: f.owner, 건축주주소: f.ownerAddr, 시행번호: f.docNo ? `${S.set.dept}-${f.docNo}` : '', 전화: S.set.tel || '', 팩스: S.set.fax || '', 전자우편: S.set.email || '' };
+    try { const n = await download('/api/doc/odt', { type: f.type, name: title.replace(/#/g, ''), vals, units: docUnits().map(u => UNIT_COLS.map(([k]) => String(u[k] ?? ''))) }, '공문.odt'); toast(`양식 파일 저장: ${n}`); } catch (e) { fail(e); }
+  };
+  const unitEditor = () => { const box = h('div', { class: 'uedit' });
+    const draw = () => box.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, UNIT_COLS.map(([, n]) => h('th', {}, n)), h('th', {}))),
+      h('tbody', {}, f.units.map((u, i) => h('tr', {}, UNIT_COLS.map(([k, n, ph]) => h('td', {}, h('input', { type: 'text', value: u[k], placeholder: ph, 'aria-label': `${i + 1}번째 줄 ${n}`, oninput: e => { u[k] = e.target.value; sum.textContent = unitSum(f.units) || '-'; redraw(); } }))),
+        h('td', {}, h('button', { class: 'x', 'aria-label': `${i + 1}번째 줄 삭제`, onclick: () => { f.units.splice(i, 1); if (!f.units.length) f.units.push(blankUnit()); draw(); redraw(); } }, '×')))))),
+      h('div', { class: 'row', style: 'margin-top:8px;justify-content:space-between' }, h('button', { class: 'btn sm', onclick: () => { const p = f.units[f.units.length - 1] || {}; f.units.push({ ...blankUnit(), kind: p.kind || '', use: p.use || '', structure: p.structure || '' }); draw(); redraw(); } }, '+ 줄 추가'), h('span', { class: 'small' }, '위반면적 합계 ', sum, '㎡')));
+    const sum = h('b', {}, unitSum(f.units) || '-'); draw(); return box; };
+  const odtFields = isOdt() ? [
+    field('제목 꼬리표 (읍면-이름)', tin('tag', '고산-홍길#')), field('문서번호 (시행)', tin('docNo', '예) 12345')),
+    f.type === 'order' ? field('사전통지 문서번호', tin('refNo', '예) 40167')) : null, f.type === 'order' ? field('사전통지 시행일', bind('refDate', h('input', { type: 'date', value: f.refDate }))) : null,
+    field('건축주(수신)', tin('owner', '홍길동')), field('건축주 주소', tin('ownerAddr')),
+    field('지번 (2번 문장)', tin('address', '완주군 ○○면 ○○리 123번지'), 'full'),
+    field('가. 대지위치 (비우면 지번과 같게)', tin('siteDesc', '완주군 ○○면 ○○리 123번지 외 2필지(124, 125-1)'), 'full'),
+    field('지역지구', tin('zone', '보전관리지역/준보전산지'), 'full'),
+    h('div', { class: 'f full' }, h('span', { class: 'small', style: 'font-weight:600;color:var(--ink2)' }, '동(층)별개요'), unitEditor()),
+  ] : [
     field('건축주(수신)', tin('owner', '홍길동')), field('문서번호', tin('docNo', '예) 12345')),
-    field('건축주 주소', tin('ownerAddr'), 'full'),
-    field('대지위치', tin('address'), 'full'),
+    field('건축주 주소', tin('ownerAddr'), 'full'), field('대지위치', tin('address'), 'full'),
     field('위반내용', bind('desc', h('textarea', {}, f.desc)), 'full'),
     field('위반면적(㎡)', tin('area')), field('구조', tin('structure')), field('용도', tin('use')), amountField,
+  ];
+  const typeSel = sel(Object.entries(DOCS).map(([k, d]) => [k, d.name]), f.type); typeSel.addEventListener('input', () => { f.type = typeSel.value; render(); });
+  const left = h('div', {}, picked ? flowPanel(picked) : null, h('div', { class: 'card', style: picked ? 'margin-top:16px' : '' }, h('div', { class: 'form' },
+    field('대상 건 (대장에서 불러오기)', [pick, h('datalist', { id: listId }, caseOptions())], 'full'),
+    field('공문 종류', typeSel, 'full'),
+    ...odtFields,
     field('시행일자', bind('date', h('input', { type: 'date', value: f.date }))),
-    field('시정기간', bind('period', sel([['10', '10일'], ['15', '15일'], ['20', '20일'], ['30', '30일'], ['60', '60일'], ['90', '90일'], ['0', '기한 직접 지정']], f.period))),
+    field(isOdt() ? '시정기간' : '시정기간', bind('period', sel([['10', '10일'], ['15', '15일'], ['20', '20일'], ['30', '30일'], ['60', '60일'], ['90', '90일'], ['0', '기한 직접 지정']], f.period))),
     h('label', { class: 'f full' }, dueLabel, dueInput),
     h('div', { class: 'f full' }, h('span', { class: 'small', style: 'font-weight:600;color:var(--ink2)' }, '건축법 위반조항'), articleChecks(f.articles, redraw))),
-    h('div', { class: 'row', style: 'margin-top:16px' }, h('button', { class: 'btn pri', onclick: printDoc }, '인쇄 / PDF 저장'), h('button', { class: 'btn', onclick: copyDoc }, '본문 복사'), h('button', { class: 'btn', onclick: record }, '이력에 기록')),
-    h('p', { class: 'note', style: 'margin:14px 0 0' }, '지금 문안은 임시 샘플입니다. 실제 공문 샘플을 받으면 그대로 맞춰 바꿀 예정이며, 문안은 설정 › 공문 문안에서 직접 고칠 수도 있습니다.'));
+    h('div', { class: 'row', style: 'margin-top:16px' }, isOdt() ? h('button', { class: 'btn pri', onclick: saveOdt }, '양식 파일(.odt) 저장') : null, h('button', { class: 'btn' + (isOdt() ? '' : ' pri'), onclick: printDoc }, '인쇄 / PDF 저장'), h('button', { class: 'btn', onclick: copyDoc }, '본문 복사'), h('button', { class: 'btn', onclick: record }, '대장에 반영')),
+    h('p', { class: 'note', style: 'margin:14px 0 0' }, isOdt() ? '양식 파일(.odt)은 보내주신 기안문 틀 그대로이며 제목·1번·2번·가·나·다 항목만 바뀝니다. 한글이나 온나라 문서편집기에서 열어 쓰세요. 오른쪽은 내용 확인용 미리보기입니다.'
+      : '이 종류는 아직 실제 양식을 받지 못해 임시 문안입니다. 문안은 설정 › 공문 문안에서 직접 고칠 수 있습니다.')));
   redraw();
-  return [header('공문 생성', '내용을 채우면 오른쪽에 공문이 바로 만들어집니다.', h('span', { class: 'sample-tag' }, '문안: 임시 샘플')), h('div', { class: 'docwrap' }, left, paperBox)];
+  return [header('공문 생성', '대상 건을 고르면 절차 단계와 이전 공문이 보이고, 다음 단계 공문이 바로 만들어집니다.'), h('div', { class: 'docwrap' }, left, paperBox)];
 }
 const caseLabel = c => { // 관리번호·지번·건축주가 모두 같은 건이 있으면 번호를 붙여 구분한다
   const base = `${c.mgmtNo} | ${c.address} | ${c.owner || '-'}`;
@@ -141,52 +210,6 @@ const caseLabel = c => { // 관리번호·지번·건축주가 모두 같은 건
   return same.length > 1 ? `${base} #${same.indexOf(c) + 1}` : base;
 };
 const caseOptions = () => { const out = []; for (const c of S.cases.slice(0, 3000)) out.push(h('option', { value: caseLabel(c) })); return out; };
-
-// ───────── 이행강제금 계산(샘플) ─────────
-const CALC = { kind: 'a100', price: '', area: '', half: false, plus: '0', caseId: '' };
-const RATES = { a100: ['허가 없이 건축 (100%)', 1], a90: ['용적률 초과 (90%)', 0.9], a80: ['건폐율 초과 (80%)', 0.8], a70: ['신고 없이 건축 (70%)', 0.7] };
-function calcFine() {
-  const price = +CALC.price || 0, area = +CALC.area || 0, rate = RATES[CALC.kind][1];
-  let v = price * area * 0.5 * rate;
-  if (CALC.half) v *= 0.5;
-  v *= 1 + Math.min(100, Math.max(0, +CALC.plus || 0)) / 100;
-  return Math.floor(v / 10) * 10;
-}
-function viewCalc() {
-  if (S.calcCase) { const c = S.cases.find(x => x.id === S.calcCase); if (c) { CALC.caseId = c.id; CALC.area = c.area ? String(c.area) : ''; } S.calcCase = null; }
-  const res = h('div', { class: 'result num' }), formula = h('div', { class: 'small muted', style: 'margin-top:6px' });
-  const redraw = () => {
-    const amt = calcFine();
-    res.textContent = won(amt) + ' 원';
-    formula.textContent = `시가표준액 ${won(CALC.price)}원/㎡ × 위반면적 ${+CALC.area || 0}㎡ × 50% × 요율 ${RATES[CALC.kind][1] * 100}%` + (CALC.half ? ' × 감경 1/2' : '') + (+CALC.plus ? ` × 가중 ${100 + Math.min(100, +CALC.plus)}%` : '') + ' (10원 미만 버림)';
-  };
-  const bind = (k, el, conv) => { el.addEventListener('input', () => { CALC[k] = conv ? conv(el) : el.value; redraw(); }); return el; };
-  const pick = h('input', { type: 'text', list: 'calcCases', placeholder: '관리번호·지번·건축주로 찾기', value: (() => { const c = S.cases.find(x => x.id === CALC.caseId); return c ? caseLabel(c) : ''; })(),
-    oninput: e => { const c = S.cases.find(x => caseLabel(x) === e.target.value); CALC.caseId = c ? c.id : ''; if (c && c.area) { CALC.area = String(c.area); render(); } } });
-  const add = async () => {
-    const c = S.cases.find(x => x.id === CALC.caseId), amt = calcFine();
-    if (!c) return toast('부과할 건을 대장에서 선택해 주세요', true);
-    if (amt <= 0) return toast('시가표준액과 위반면적을 입력해 주세요', true);
-    const round = c.fines.reduce((m, f) => Math.max(m, +f.round || 0), 0) + 1;
-    if (!(await confirmBox('부과 내역에 추가할까요?', `${c.mgmtNo} ${c.address}\n${round}차 · ${won(amt)}원 · 부과일 ${today()}`, '추가'))) return;
-    const n = structuredClone(c);
-    n.fines.push({ id: uid(), round, date: today(), amount: amt, paid: false, paidDate: '', note: '계산기 산정(샘플 산식)' });
-    try { await saveCase(n); toast('부과 내역에 추가했습니다'); } catch (e) { fail(e); }
-  };
-  redraw();
-  return [header('이행강제금 계산', '「건축법」 제80조 기준으로 간이 산정합니다.', h('span', { class: 'sample-tag' }, '산식: 임시 샘플')),
-    h('div', { class: 'grid g2' },
-      h('div', { class: 'card' }, h('div', { class: 'form' },
-        field('위반 구분 (시행령 제115조의3 요율)', bind('kind', sel(Object.entries(RATES).map(([k, v]) => [k, v[0]]), CALC.kind)), 'full'),
-        field('1㎡당 시가표준액(원)', bind('price', h('input', { type: 'number', min: 0, value: CALC.price, placeholder: '예) 650000' }))),
-        field('위반면적(㎡)', bind('area', h('input', { type: 'number', min: 0, step: '0.01', value: CALC.area }))),
-        field('가중(%) — 영리목적·상습 등, 최대 100', bind('plus', h('input', { type: 'number', min: 0, max: 100, value: CALC.plus }))),
-        h('label', { class: 'f', style: 'justify-content:flex-end' }, h('span', { class: 'row', style: 'font-weight:500;color:var(--ink)' }, bind('half', h('input', { type: 'checkbox', checked: CALC.half, style: 'width:auto' }), el => el.checked), '감경 1/2 적용 (소규모 주거용 등)'))),
-        h('p', { class: 'note warn', style: 'margin:16px 0 0' }, '이 산식은 임시 샘플입니다(제80조제1항제1호 유형만 반영). 조례 감경률, 제1항제2호(그 밖의 위반) 산정 등은 실제 기준을 받아 확정할 예정이므로, 지금 금액은 참고용으로만 쓰세요.')),
-      h('div', { class: 'card' }, h('h3', {}, '산정 결과'), res, formula,
-        h('div', { style: 'margin-top:22px' }, field('이 금액을 부과 내역에 올릴 건', [pick, h('datalist', { id: 'calcCases' }, caseOptions())])),
-        h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'btn pri', onclick: add }, '부과 내역에 추가'))))];
-}
 
 // ───────── 자료 합치기 · 백업 ─────────
 function viewData() {
@@ -268,6 +291,7 @@ function viewSettings() {
       field('기관명 (공문 머리)', tin('org', '○○시 ○○구')), field('발신명의', tin('head', '○○구청장')),
       field('부서', tin('dept', '건축과')), field('담당자', tin('officer')),
       field('전화', tin('tel', '02-000-0000')), field('기관 주소', tin('orgAddr')),
+      field('팩스', tin('fax')), field('전자우편', tin('email')), field('공문 머리말(문서 맨 위 문구)', tin('slogan', '예) 모두가 누리는 미래행복도시 완주'), 'full'),
       field('시·군·구 (지번 앞에 자동으로 붙임)', tin('sigungu', '예) 서울특별시 ○○구')), field('기한 임박 기준(일)', h('input', { type: 'number', min: 1, max: 60, value: d.soonDays, oninput: e => { d.soonDays = e.target.value; } })))),
     h('div', { class: 'card', style: 'margin-bottom:16px' }, h('h3', {}, '민원 조회 사이트'), h('p', { class: 'small muted', style: 'margin-top:-4px' }, '주소에 {주소}를 넣으면 그 자리에 지번이 들어가 바로 검색됩니다. 업무망에서 접속 주소가 다르면 여기서 바꾸세요. “입력칸 지정”은 비워 두어도 됩니다(비우면 클릭해 둔 칸에 입력).'), sitesBox),
     h('div', { class: 'card', style: 'margin-bottom:16px' }, h('h3', {}, '로컬 AI (선택)'),

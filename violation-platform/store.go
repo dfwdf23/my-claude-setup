@@ -34,6 +34,18 @@ type HistoryItem struct {
 	Due  string `json:"due,omitempty"` // 그 조치의 기한(의견제출·시정기한 등)
 }
 
+// Unit: 공문의 "동(층)별개요" 한 줄
+type Unit struct {
+	Kind      string `json:"kind"` // 구분(기존·증축 등)
+	Dong      string `json:"dong"`
+	Floor     string `json:"floor"`
+	Use       string `json:"use"`
+	Structure string `json:"structure"`
+	Area      string `json:"area"`
+	Year      string `json:"year"` // 행위년도
+	Note      string `json:"note"`
+}
+
 type Attachment struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
@@ -43,33 +55,36 @@ type Attachment struct {
 }
 
 type Case struct {
-	ID             string        `json:"id"`
-	MgmtNo         string        `json:"mgmtNo"`
-	ReceivedDate   string        `json:"receivedDate"`
-	Source         string        `json:"source"`
-	Address        string        `json:"address"`
-	Dong           string        `json:"dong"`
-	Owner          string        `json:"owner"`
-	OwnerAddr      string        `json:"ownerAddr"`
-	Phone          string        `json:"phone"`
-	VType          string        `json:"vtype"`
-	Desc           string        `json:"desc"`
-	Articles       []string      `json:"articles"`
-	Structure      string        `json:"structure"`
-	Use            string        `json:"use"`
-	Area           float64       `json:"area"`
-	Stage          string        `json:"stage"`
-	DueDate        string        `json:"dueDate"`
-	RegisterMarked bool          `json:"registerMarked"`
-	Officer        string        `json:"officer"`
-	Memo           string        `json:"memo"`
-	History        []HistoryItem `json:"history"`
-	Fines          []Fine        `json:"fines"`
-	Attachments    []Attachment  `json:"attachments"`
+	ID             string            `json:"id"`
+	MgmtNo         string            `json:"mgmtNo"`
+	ReceivedDate   string            `json:"receivedDate"`
+	Source         string            `json:"source"`
+	Address        string            `json:"address"`
+	Dong           string            `json:"dong"`
+	Owner          string            `json:"owner"`
+	OwnerAddr      string            `json:"ownerAddr"`
+	Phone          string            `json:"phone"`
+	VType          string            `json:"vtype"`
+	Desc           string            `json:"desc"`
+	Articles       []string          `json:"articles"`
+	Structure      string            `json:"structure"`
+	Use            string            `json:"use"`
+	Area           float64           `json:"area"`
+	Stage          string            `json:"stage"`
+	DueDate        string            `json:"dueDate"`
+	RegisterMarked bool              `json:"registerMarked"`
+	Officer        string            `json:"officer"`
+	Memo           string            `json:"memo"`
+	History        []HistoryItem     `json:"history"`
+	Fines          []Fine            `json:"fines"`
+	Attachments    []Attachment      `json:"attachments"`
+	Zone           string            `json:"zone,omitempty"`     // 지역지구
+	SiteDesc       string            `json:"siteDesc,omitempty"` // 공문 "대지위치"란(외 필지 목록 포함)
+	Units          []Unit            `json:"units,omitempty"`
 	Ext            map[string]string `json:"ext,omitempty"` // 기존 엑셀 대장에만 있는 추가 항목(세움터입력 등)
-	CreatedAt      string        `json:"createdAt"`
-	UpdatedAt      string        `json:"updatedAt"`
-	Deleted        bool          `json:"deleted,omitempty"`
+	CreatedAt      string            `json:"createdAt"`
+	UpdatedAt      string            `json:"updatedAt"`
+	Deleted        bool              `json:"deleted,omitempty"`
 }
 
 type DB struct {
