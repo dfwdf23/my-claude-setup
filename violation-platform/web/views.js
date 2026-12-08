@@ -81,6 +81,7 @@ function fillDocFromCase(c, keepType) {
   const last = [...c.fines].sort((a, b) => b.round - a.round)[0];
   Object.assign(DOCF, { amount: last ? String(last.amount) : '', docNo: '', due: '' });
   if (!keepType) { const n = nextDoc(c); if (n) DOCF.type = n; }
+  DOCF.stepKey = ''; DOCF.seen = {};
 }
 function docValues() {
   const f = DOCF, days = +f.period;
@@ -96,19 +97,26 @@ function docValues() {
 const fillTpl = (text, map) => String(text).replace(/\{\{\s*([^}\s]+)\s*\}\}/g, (m, k) => k === '표' ? m : k in map ? (map[k] || '____') : m);
 const docRecv = () => (DOCF.owner || '____') + ' 귀하' + (DOCF.ownerAddr ? ` (${DOCF.ownerAddr})` : '');
 const docUnits = () => DOCF.units.filter(u => UNIT_COLS.some(([k]) => String(u[k] || '').trim()));
-function unitTable(map) {
-  return h('div', { class: 'utable' }, h('div', {}, '가. 위반건축물 내용'), h('div', {}, `  - 대지위치 : ${map.대지위치 || '____'}`), h('div', {}, `  - 지역지구 : ${map.지역지구 || '____'}`), h('div', {}, '  - 동(층)별개요'),
-    h('table', {}, h('thead', {}, h('tr', {}, UNIT_COLS.map(([, n]) => h('th', {}, n)))),
+// 틀의 {{키}} 자리를 값으로 바꾸되, 값마다 표시(span)를 달아 "지금 입력 중인 칸"을 미리보기에서 짚어 줄 수 있게 한다
+function fillNodes(text, map, hl) {
+  const out = []; let last = 0; text = String(text);
+  text.replace(/\{\{\s*([^}\s]+)\s*\}\}/g, (m, k, pos) => { if (!(k in map)) return m; out.push(text.slice(last, pos)); last = pos + m.length; out.push(h('span', { class: 'fv' + (hl && hl.has(k) ? ' cur' : '') + (map[k] ? '' : ' empty') }, map[k] || '____')); return m; });
+  out.push(text.slice(last)); return out;
+}
+function unitTable(map, hl) {
+  const on = k => hl && hl.has(k) ? ' cur' : '';
+  return h('div', { class: 'utable' }, h('div', {}, '가. 위반건축물 내용'), h('div', {}, '  - 대지위치 : ', h('span', { class: 'fv' + on('대지위치') }, map.대지위치 || '____')), h('div', {}, '  - 지역지구 : ', h('span', { class: 'fv' + on('지역지구') }, map.지역지구 || '____')), h('div', {}, '  - 동(층)별개요'),
+    h('table', { class: on('표').trim() }, h('thead', {}, h('tr', {}, UNIT_COLS.map(([, n]) => h('th', {}, n)))),
       h('tbody', {}, docUnits().map(u => h('tr', {}, UNIT_COLS.map(([k]) => h('td', {}, u[k])))), h('tr', {}, h('td', { colspan: 5 }, '합 계'), h('td', {}, unitSum(DOCF.units)), h('td', {}), h('td', {})))));
 }
-function buildPaper() {
-  const t = tpl(DOCF.type), { map } = docValues(), parts = fillTpl(t.body, map).split('{{표}}');
+function buildPaper(hl) {
+  const t = tpl(DOCF.type), { map } = docValues(), parts = String(t.body).split('{{표}}');
   return h('div', { class: 'paper' },
     h('div', { class: 'org' }, S.set.org),
-    h('div', { class: 'meta' }, h('div', {}, h('b', {}, '수신'), h('span', {}, docRecv())), h('div', {}, h('b', {}, '(경유)'), h('span', {})), h('div', { class: 'title-line' }, h('b', {}, '제목'), h('span', {}, fillTpl(t.title, map)))),
-    h('div', { class: 'body' }, parts.flatMap((p, i) => i ? [unitTable(map), p.replace(/^\n/, '')] : [p.replace(/\n$/, '')])),
+    h('div', { class: 'meta' }, h('div', {}, h('b', {}, '수신'), h('span', { class: 'fv' + (hl && hl.has('수신') ? ' cur' : '') }, docRecv())), h('div', {}, h('b', {}, '(경유)'), h('span', {})), h('div', { class: 'title-line' }, h('b', {}, '제목'), h('span', { class: hl && hl.has('제목') ? 'fv cur' : '' }, fillNodes(t.title, map, hl)))),
+    h('div', { class: 'body' }, parts.flatMap((p, i) => i ? [unitTable(map, hl), ...fillNodes(p.replace(/^\n/, ''), map, hl)] : fillNodes(p.replace(/\n$/, ''), map, hl))),
     h('div', { class: 'sign' }, S.set.head),
-    h('div', { class: 'foot' }, h('div', {}, `담당 ${S.set.officer || '____'}   ${S.set.dept}`), h('div', {}, `시행 ${S.set.dept}-${DOCF.docNo || '____'} (${korDate(DOCF.date)})`), h('div', {}, [S.set.orgAddr, S.set.tel && '전화 ' + S.set.tel].filter(Boolean).join(' / '))));
+    h('div', { class: 'foot' }, h('div', {}, `담당 ${S.set.officer || '____'}   ${S.set.dept}`), h('div', {}, '시행 ', h('span', { class: 'fv' + (hl && hl.has('문서번호') ? ' cur' : '') }, `${S.set.dept}-${DOCF.docNo || '____'}`), ` (${korDate(DOCF.date)})`), h('div', {}, [S.set.orgAddr, S.set.tel && '전화 ' + S.set.tel].filter(Boolean).join(' / '))));
 }
 // 대상 건의 행정절차 진행 현황: 지금 단계, 이전에 보낸 공문, 다음 공문을 만들었는지
 function flowPanel(c) {
@@ -183,13 +191,12 @@ function viewDocs() {
   const f = DOCF, paperBox = h('div', { class: 'paperbox' }), isOdt = () => !!DOCS[f.type].odt;
   const dueInput = h('input', { type: 'date', oninput: e => { f.due = e.target.value; redraw(); } });
   const dueLabel = h('span', {});
-  const amountField = field('이행강제금액(원)', h('input', { type: 'number', min: 0, step: 10, value: f.amount, oninput: e => { f.amount = e.target.value; redraw(); } }));
+  let hl = new Set();
   function redraw() {
     const { due } = docValues();
     dueInput.value = due; dueInput.disabled = !!+f.period;
     dueLabel.textContent = DOCS[f.type].dueLabel;
-    amountField.hidden = !['notice', 'levy'].includes(f.type);
-    const paper = buildPaper(); paperBox.replaceChildren(paper);
+    const paper = buildPaper(hl); paperBox.replaceChildren(paper);
     // 미리보기 영역 너비에 맞춰 A4 용지를 축소해 한눈에 보이게 한다(인쇄는 항상 실제 크기).
     const fit = () => { if (paperBox.clientWidth) paper.style.zoom = Math.min(1, (paperBox.clientWidth - 56) / paper.offsetWidth * (+paper.style.zoom || 1)).toFixed(3); };
     paper.style.zoom = 1; requestAnimationFrame(() => { paper.style.zoom = 1; fit(); });
@@ -234,34 +241,64 @@ function viewDocs() {
         h('td', {}, h('button', { class: 'x', 'aria-label': `${i + 1}번째 줄 삭제`, onclick: () => { f.units.splice(i, 1); if (!f.units.length) f.units.push(blankUnit()); draw(); redraw(); } }, '×')))))),
       h('div', { class: 'row', style: 'margin-top:8px;justify-content:space-between' }, h('button', { class: 'btn sm', onclick: () => { const p = f.units[f.units.length - 1] || {}; f.units.push({ ...blankUnit(), kind: p.kind || '', use: p.use || '', structure: p.structure || '' }); draw(); redraw(); } }, '+ 줄 추가'), h('span', { class: 'small' }, f.units.some(u => u.fixed) ? `시정된 줄 ${f.units.filter(u => u.fixed).length}개(비고에 표시) · ` : '', '위반면적 합계 ', sum, '㎡')));
     const sum = h('b', {}, unitSum(f.units) || '-'); draw(); return box; };
-  const odtFields = isOdt() ? [
-    field('제목 꼬리표 (읍면-이름)', tin('tag', '고산-홍길#')), field('문서번호 (시행)', tin('docNo', '예) 12345')),
-    f.type !== 'prior' ? field('이전 공문 문서번호', tin('refNo', '예) 40167')) : null, f.type !== 'prior' ? field('이전 공문 시행일', bind('refDate', h('input', { type: 'date', value: f.refDate }))) : null,
-    field('건축주(수신)', tin('owner', '홍길동')), field('건축주 주소', tin('ownerAddr')),
-    field('지번 (2번 문장)', tin('address', '완주군 ○○면 ○○리 123번지'), 'full'),
-    field('가. 대지위치 (비우면 지번과 같게)', tin('siteDesc', '완주군 ○○면 ○○리 123번지 외 2필지(124, 125-1)'), 'full'),
-    field('지역지구', tin('zone', '보전관리지역/준보전산지'), 'full'),
-    h('div', { class: 'f full' }, h('span', { class: 'small', style: 'font-weight:600;color:var(--ink2)' }, '동(층)별개요'), unitEditor()),
-  ] : [
-    field('건축주(수신)', tin('owner', '홍길동')), field('문서번호', tin('docNo', '예) 12345')),
-    field('건축주 주소', tin('ownerAddr'), 'full'), field('대지위치', tin('address'), 'full'),
-    field('위반내용', bind('desc', h('textarea', {}, f.desc)), 'full'),
-    field('위반면적(㎡)', tin('area')), field('구조', tin('structure')), field('용도', tin('use')), amountField,
-  ];
+  // ── 한 칸씩 입력: 지금 칸만 펼치고, 채운 칸은 한 줄 요약으로 접는다. 오른쪽 미리보기에는 지금 칸이 들어가는 자리가 표시된다. ──
   const typeSel = sel(Object.entries(DOCS).map(([k, d]) => [k, d.name]), f.type); typeSel.addEventListener('input', () => { f.type = typeSel.value; render(); });
-  const left = h('div', {}, picked ? flowPanel(picked) : null, h('div', { class: 'card', style: picked ? 'margin-top:16px' : '' }, h('div', { class: 'form' },
-    field('대상 건 (대장에서 불러오기)', [pick, h('datalist', { id: listId }, caseOptions())], 'full'),
-    field('공문 종류', typeSel, 'full'),
-    ...odtFields,
-    field('시행일자', bind('date', h('input', { type: 'date', value: f.date }))),
-    field(isOdt() ? '시정기간' : '시정기간', bind('period', sel([['10', '10일'], ['15', '15일'], ['20', '20일'], ['30', '30일'], ['60', '60일'], ['90', '90일'], ['0', '기한 직접 지정']], f.period))),
-    h('label', { class: 'f full' }, dueLabel, dueInput),
-    h('div', { class: 'f full' }, h('span', { class: 'small', style: 'font-weight:600;color:var(--ink2)' }, '건축법 위반조항'), articleChecks(f.articles, redraw))),
-    h('div', { class: 'row', style: 'margin-top:16px' }, isOdt() ? h('button', { class: 'btn pri', onclick: saveOdt }, '양식 파일(.odt) 저장') : null, h('button', { class: 'btn' + (isOdt() ? '' : ' pri'), onclick: printDoc }, '인쇄 / PDF 저장'), h('button', { class: 'btn', onclick: copyDoc }, '본문 복사'), h('button', { class: 'btn', onclick: record }, '대장에 반영')),
-    h('p', { class: 'note', style: 'margin:14px 0 0' }, isOdt() ? '양식 파일(.odt)은 보내주신 기안문 틀 그대로이며 제목·1번·2번·가·나·다 항목만 바뀝니다. 한글이나 온나라 문서편집기에서 열어 쓰세요. 오른쪽은 내용 확인용 미리보기입니다.'
+  const periodSel = () => bind('period', sel([['10', '10일'], ['15', '15일'], ['20', '20일'], ['30', '30일'], ['60', '60일'], ['90', '90일'], ['0', '기한 직접 지정']], f.period));
+  const odt = isOdt(), steps = [];
+  const step = (key, label, o) => steps.push({ key, label, ...o });
+  step('case', '대상 건', { opt: true, hl: [], val: () => picked ? caseLabel(picked) : '', body: () => [field('대장에서 불러오기 (없으면 건너뛰고 직접 입력)', [pick, h('datalist', { id: listId }, caseOptions())], 'full')] });
+  step('type', '공문 종류', { hl: ['제목'], val: () => DOCS[f.type].name, body: () => [field('공문 종류', typeSel, 'full')] });
+  step('recv', '건축주(수신)', { hl: ['수신', '건축주', '건축주주소'], val: () => [f.owner, f.ownerAddr].filter(Boolean).join(' · '), body: () => [field('건축주(수신)', tin('owner', '홍길동')), field('건축주 주소', tin('ownerAddr', '도로명 주소'))] });
+  if (odt) {
+    step('addr', '지번', { hl: ['지번'], val: () => f.address, body: () => [field('지번 (2번 문장에 들어갑니다)', tin('address', '완주군 ○○면 ○○리 123번지'), 'full')] });
+    step('site', '가. 대지위치', { opt: true, hl: ['대지위치'], val: () => f.siteDesc, body: () => [field('가. 대지위치 (비우면 지번과 같게)', tin('siteDesc', '완주군 ○○면 ○○리 123번지 외 2필지(124, 125-1)'), 'full')] });
+    step('zone', '지역지구', { hl: ['지역지구'], val: () => f.zone, body: () => [field('지역지구', tin('zone', '보전관리지역/준보전산지'), 'full')] });
+    step('units', '동(층)별개요', { hl: ['표'], val: () => docUnits().length && unitSum(f.units) ? `${docUnits().length}줄 · 합계 ${unitSum(f.units)}㎡` : '', body: () => [h('div', { class: 'f full' }, unitEditor())] });
+  } else {
+    step('addr', '대지위치', { hl: ['대지위치', '지번'], val: () => f.address, body: () => [field('대지위치', tin('address'), 'full')] });
+    step('desc', '위반내용', { hl: ['위반내용'], val: () => f.desc, body: () => [field('위반내용', bind('desc', h('textarea', {}, f.desc)), 'full')] });
+    step('spec', '위반규모', { opt: true, hl: ['위반면적', '구조', '용도'], val: () => [f.area && f.area + '㎡', f.structure, f.use].filter(Boolean).join(' / '), body: () => [field('위반면적(㎡)', tin('area')), field('구조', tin('structure')), field('용도', tin('use'))] });
+    if (['notice', 'levy'].includes(f.type)) step('amount', '이행강제금액', { hl: ['이행강제금액'], val: () => f.amount ? won(f.amount) + '원' : '', body: () => [field('이행강제금액(원)', bind('amount', h('input', { type: 'number', min: 0, step: 10, value: f.amount })))] });
+  }
+  step('arts', '위반조항', { hl: ['조항', '위반조항'], val: () => f.articles.join(', '), body: () => [h('div', { class: 'f full' }, h('span', {}, '건축법 위반조항'), articleChecks(f.articles, () => redraw()))] });
+  step('dates', '시행일·기한', { visit: true, hl: ['시정기한', '시행일자', '시정기간'], val: () => `시행 ${f.date} · ${DOCS[f.type].dueLabel} ${docValues().due || '미정'}`,
+    body: () => [field('시행일자', bind('date', h('input', { type: 'date', value: f.date }))), field('시정기간', periodSel()), h('label', { class: 'f full' }, dueLabel, dueInput)] });
+  if (odt && f.type !== 'prior') step('ref', '이전 공문', { hl: ['관련문서'], val: () => f.refNo ? `${S.set.dept}-${f.refNo} (${f.refDate || '시행일 미입력'})` : '',
+    body: () => [field('이전 공문 문서번호', tin('refNo', '예) 40167')), field('이전 공문 시행일', bind('refDate', h('input', { type: 'date', value: f.refDate })))] });
+  step('no', odt ? '제목 꼬리표·문서번호' : '문서번호', { opt: !odt, hl: ['제목꼬리', '문서번호'], val: () => [odt && f.tag, f.docNo && `${S.set.dept}-${f.docNo}`].filter(Boolean).join(' · '),
+    body: () => [odt ? field('제목 꼬리표 (읍면-이름)', tin('tag', '고산-홍길#')) : null, field(odt ? '문서번호 (시행) — 나중에 넣어도 됩니다' : '문서번호', tin('docNo', '예) 12345'))] });
+  f.seen = f.seen || {};
+  const filled = st => !!st.val() && (!st.visit || f.seen[st.key]);
+  if (!f.stepKey && !f.caseId && !f.seen.case) f.stepKey = 'case';
+  if (!f.stepKey || (f.stepKey !== '__done' && !steps.some(s => s.key === f.stepKey))) f.stepKey = (steps.find(st => !st.opt && !filled(st)) || { key: '__done' }).key;
+  const stepsBox = h('div', { class: 'wiz' }), prog = h('span', { class: 'small muted' });
+  const go2 = key => { f.stepKey = key; drawSteps(true); };
+  const next = () => { const i = steps.findIndex(s => s.key === f.stepKey); if (i < 0) return; f.seen[steps[i].key] = true; go2(i + 1 < steps.length ? steps[i + 1].key : '__done'); };
+  function drawSteps(focus) {
+    const cur = steps.findIndex(s => s.key === f.stepKey), done = f.stepKey === '__done';
+    hl = new Set(!f.showAll && cur >= 0 ? steps[cur].hl : []);
+    prog.textContent = f.showAll ? '모든 칸 보기' : done ? '입력 완료 · 고칠 칸을 누르면 다시 열립니다' : `${cur + 1} / ${steps.length} 단계`;
+    stepsBox.replaceChildren(...steps.map((st, i) => {
+      if (f.showAll || i === cur) return h('div', { class: 'stp open' + (i === cur && !f.showAll ? ' cur' : '') },
+        h('div', { class: 'stp-h' }, h('span', { class: 'n' }, String(i + 1)), st.label, st.opt ? h('span', { class: 'small muted', style: 'font-weight:400' }, '선택') : null),
+        h('div', { class: 'form' }, st.body()),
+        f.showAll ? null : h('div', { class: 'row', style: 'margin-top:12px' }, i > 0 ? h('button', { class: 'btn sm', onclick: () => go2(steps[i - 1].key) }, '이전') : null,
+          h('button', { class: 'btn sm pri', 'data-next': '1', onclick: next }, i === steps.length - 1 ? '완료' : st.opt && !st.val() ? '건너뛰기' : '다음'), h('span', { class: 'small muted' }, 'Enter 키로도 넘어갑니다')));
+      if (i < cur || done) return h('button', { class: 'stp sum', onclick: () => go2(st.key) }, h('span', { class: 'n ok' }, '✓'), h('span', { class: 'l' }, st.label), h('span', { class: 'v' }, st.val() || '비움'), h('span', { class: 'e' }, '수정'));
+      return null; }).filter(Boolean));
+    redraw();
+    if (focus) { const el = stepsBox.querySelector('.stp.cur input:not([type=checkbox]),.stp.cur select,.stp.cur textarea'); if (el) el.focus({ preventScroll: false }); const m = paperBox.querySelector('.cur'); if (m) m.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+  }
+  stepsBox.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing && !f.showAll && e.target.tagName !== 'TEXTAREA' && e.target.tagName !== 'BUTTON' && e.target !== pick) { e.preventDefault(); const ins = [...stepsBox.querySelectorAll('.stp.cur input:not([type=checkbox]):not(:disabled),.stp.cur select')], k = ins.indexOf(e.target); if (k >= 0 && k < ins.length - 1 && !e.target.closest('.uedit')) ins[k + 1].focus(); else next(); } });
+  stepsBox.addEventListener('input', () => { const b = stepsBox.querySelector('[data-next]'), st = steps.find(s => s.key === f.stepKey); if (b && st && st.opt) b.textContent = st.val() ? '다음' : '건너뛰기'; });
+  const left = h('div', {}, picked ? flowPanel(picked) : null, h('div', { class: 'card', style: picked ? 'margin-top:16px' : '' },
+    h('div', { class: 'row', style: 'justify-content:space-between;margin-bottom:12px' }, prog, h('button', { class: 'btn sm', onclick: () => { f.showAll = !f.showAll; render(); } }, f.showAll ? '한 칸씩 입력' : '한 번에 보기')),
+    stepsBox,
+    h('div', { class: 'row', style: 'margin-top:16px' }, odt ? h('button', { class: 'btn pri', onclick: saveOdt }, '양식 파일(.odt) 저장') : null, h('button', { class: 'btn' + (odt ? '' : ' pri'), onclick: printDoc }, '인쇄 / PDF 저장'), h('button', { class: 'btn', onclick: copyDoc }, '본문 복사'), h('button', { class: 'btn', onclick: record }, '대장에 반영')),
+    h('p', { class: 'note', style: 'margin:14px 0 0' }, odt ? '양식 파일(.odt)은 보내주신 기안문 틀 그대로이며 제목·1번·2번·가·나·다 항목만 바뀝니다. 한글이나 온나라 문서편집기에서 열어 쓰세요. 오른쪽은 내용 확인용 미리보기입니다.'
       : '이 종류는 아직 실제 양식을 받지 못해 임시 문안입니다. 문안은 설정 › 공문 문안에서 직접 고칠 수 있습니다.')));
-  redraw();
-  return [header('공문 생성', '대상 건을 고르면 절차 단계와 이전 공문이 보이고, 다음 단계 공문이 바로 만들어집니다.'), h('div', { class: 'docwrap' }, left, paperBox)];
+  drawSteps(false);
+  return [header('공문 생성', '한 칸씩 채우면 오른쪽 공문에 바로 반영됩니다. 대상 건을 고르면 절차 단계와 이전 공문도 함께 보입니다.'), h('div', { class: 'docwrap' }, left, paperBox)];
 }
 const caseLabel = c => { // 관리번호·지번·건축주가 모두 같은 건이 있으면 번호를 붙여 구분한다
   const base = `${c.mgmtNo} | ${c.address} | ${c.owner || '-'}`;

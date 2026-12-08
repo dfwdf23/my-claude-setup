@@ -274,3 +274,17 @@ label.f,div.f{font-weight:500;color:var(--ink2)}
 .guide{border-color:#f2b170!important;background:#fffaf3!important;box-shadow:0 0 0 4px rgba(250,170,90,.20);animation:guide 2.4s ease-in-out infinite}
 @keyframes guide{50%{box-shadow:0 0 0 7px rgba(250,170,90,.08)}}
 @media(prefers-reduced-motion:reduce){.guide{animation:none}}
+
+/* 공문: 한 칸씩 입력 */
+.wiz{display:flex;flex-direction:column;gap:6px}
+.stp{border:1px solid var(--line);border-radius:8px;background:#fff}
+.stp.open{padding:14px 16px 16px}.stp.cur{border-color:#f2b170;box-shadow:0 0 0 4px rgba(250,170,90,.14)}
+.stp-h{display:flex;align-items:center;gap:8px;font-weight:600;font-size:14.5px;margin-bottom:12px}
+.stp .n{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;background:var(--ink);color:#fff;font-size:11.5px;font-weight:600;flex:none}
+.stp .n.ok{background:var(--fill2);color:var(--ink2)}
+.stp.sum{display:grid;grid-template-columns:20px 118px minmax(0,1fr) auto;gap:10px;align-items:center;padding:9px 14px;text-align:left;cursor:pointer;font:inherit;color:inherit;width:100%}
+.stp.sum:hover{background:var(--fill)}.stp.sum .l{color:var(--ink2);font-size:13px}
+.stp.sum .v{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}.stp.sum .e{font-size:12px;color:var(--ink3)}
+.paper .fv.cur,.paper table.cur{background:#ffe9cf;box-shadow:0 0 0 3px #ffe9cf;border-radius:2px}
+.paper .fv.empty.cur{color:#b25e00}
+@media print{.paper .fv.cur,.paper table.cur{background:none;box-shadow:none}}
