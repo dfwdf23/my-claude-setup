@@ -125,6 +125,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/backups/restore", s.restoreBackup)
 	mux.HandleFunc("POST /api/lookup/open", s.lookupOpen)
 	mux.HandleFunc("POST /api/lookup/type", s.lookupType)
+	mux.HandleFunc("POST /api/lookup/landprice", s.landPrice)
 	mux.HandleFunc("POST /api/extract", s.extractText)
 	mux.HandleFunc("POST /api/doc/odt", s.docODT)
 	mux.HandleFunc("POST /api/ai/status", s.aiStatus)
