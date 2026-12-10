@@ -64,7 +64,7 @@ const blankUnit = () => ({ kind: '', dong: '', floor: '', use: '', structure: ''
 const fixNote = () => '시정완료'; // 양식의 비고 칸이 좁아 날짜는 넣지 않는다(날짜는 줄별 시정일로 보관)
 const unitArea = u => parseFloat(String(u.area).replace(/,/g, '')) || 0;
 const UNIT_COLS = [['kind', '구분', '증축'], ['dong', '동별', '1'], ['floor', '층별', '1'], ['use', '용도', '창고'], ['structure', '구조', '경량철골구조'], ['area', '위반면적(㎡)', ''], ['year', '행위년도', ''], ['note', '비고', '']];
-const DOCF = { type: 'prior', docNo: '', owner: '', ownerAddr: '', address: '', siteDesc: '', zone: '', tag: '', refNo: '', refDate: '', units: [blankUnit()], desc: '', area: '', structure: '', use: '', date: '', period: '30', due: '', articles: [], amount: '', caseId: '' };
+const DOCF = { type: 'prior', docNo: '', owner: '', ownerAddr: '', address: '', siteDesc: '', zone: '', tag: '', refNo: '', refDate: '', line1: '', srcDoc: '', units: [blankUnit()], desc: '', area: '', structure: '', use: '', date: '', period: '30', due: '', articles: [], amount: '', caseId: '' };
 // 행정절차 순서: [공문 종류, 이력에 남는 이름]
 const FLOW = [['prior', '사전통지'], ['order', '시정명령'], ['urge', '시정촉구'], ['notice', '부과예고'], ['levy', '이행강제금 부과']];
 const nextDoc = c => CLOSED.includes(c.stage) ? null : ({ 사전통지: 'order', 시정명령: 'urge', 시정촉구: 'notice', 부과예고: 'levy', '이행강제금 부과': 'notice' })[c.stage] || 'prior';
@@ -88,7 +88,7 @@ function fillDocFromCase(c, keepType) {
   const last = [...c.fines].sort((a, b) => b.round - a.round)[0];
   Object.assign(DOCF, { amount: last ? String(last.amount) : '', docNo: '', due: '' });
   if (!keepType) { const n = nextDoc(c); if (n) DOCF.type = n; }
-  DOCF.stepKey = ''; DOCF.seen = {};
+  DOCF.stepKey = ''; DOCF.seen = {}; DOCF.line1 = ''; DOCF.srcDoc = ''; DOCF.srcName = '';
 }
 function docValues() {
   const f = DOCF, days = +f.period;
@@ -101,6 +101,10 @@ function docValues() {
     이행강제금액: f.amount ? won(f.amount) : '',
   } };
 }
+// 1번 문장(이전 공문을 가리키는 줄). 직접 고친 문장이 있으면 그대로 쓴다.
+const line1Default = () => `1. 귀하의 건강과 무궁한 발전을 기원하며, ${docValues().map.관련문서}호와 관련입니다.`;
+const docLine1 = () => (DOCF.line1 || '').trim() || line1Default();
+const bodyOf = t => DOCF.type !== 'prior' && DOCS[DOCF.type].odt && (DOCF.line1 || '').trim() ? String(t.body).replace(/^1\.[^\n]*/, () => DOCF.line1.trim().replace(/\{\{/g, '{ {')) : String(t.body);
 const fillTpl = (text, map) => String(text).replace(/\{\{\s*([^}\s]+)\s*\}\}/g, (m, k) => k === '표' ? m : k in map ? (map[k] || '____') : m);
 const docRecv = () => (DOCF.owner || '____') + ' 귀하' + (DOCF.ownerAddr ? ` (${DOCF.ownerAddr})` : '');
 const docUnits = () => DOCF.units.filter(u => UNIT_COLS.some(([k]) => String(u[k] || '').trim()));
@@ -117,7 +121,7 @@ function unitTable(map, hl) {
       h('tbody', {}, (us => { const sp = unitSpans(us); return us.map((u, i) => h('tr', {}, UNIT_COLS.map(([k], j) => sp[i][j] === 0 ? null : h('td', { rowspan: sp[i][j] }, u[k])))); })(docUnits()), h('tr', {}, h('td', { colspan: 5 }, '합 계'), h('td', {}, unitSum(DOCF.units)), h('td', {}), h('td', {})))));
 }
 function buildPaper(hl) {
-  const t = tpl(DOCF.type), { map } = docValues(), parts = String(t.body).split('{{표}}');
+  const t = tpl(DOCF.type), { map } = docValues(), parts = bodyOf(t).split('{{표}}');
   return h('div', { class: 'paper' },
     h('div', { class: 'org' }, S.set.org),
     h('div', { class: 'meta' }, h('div', {}, h('b', {}, '수신'), h('span', { class: 'fv' + (hl && hl.has('수신') ? ' cur' : '') }, docRecv())), h('div', {}, h('b', {}, '(경유)'), h('span', {})), h('div', { class: 'title-line' }, h('b', {}, '제목'), h('span', { class: hl && hl.has('제목') ? 'fv cur' : '' }, fillNodes(t.title, map, hl)))),
@@ -192,6 +196,37 @@ async function importFixDoc(caseId, pre) {
   if (all) { c.stage = '시정완료'; c.dueDate = ''; }
   try { const saved = await saveCase(c); if (DOCF.caseId === caseId) fillDocFromCase(saved); toast(all ? '시정완료로 반영했습니다' : `일부 시정 ${n}줄을 반영했습니다 · 다음 공문 비고에 들어갑니다`); render(); } catch (e) { fail(e); }
 }
+// 건에 붙어 있는 사전통지 공문(가져온 폴더의 "사전통지" 단계 파일 등)을 읽어 그 내용을 다음 공문에 그대로 반영한다.
+// 대장에 이미 저장된 값(일부 시정 표시가 있는 동(층)별개요 등)이 있으면 그것을 우선하고, 비어 있는 항목만 공문에서 채운다.
+function priorAttachment(c) {
+  const ok = (c.attachments || []).filter(a => /\.(odt|hwpx|docx|hwp|pdf)$/i.test(a.file) && (a.folder === '사전통지' || /사전\s*통지/.test(a.name)) && !/붙임|첨부/.test(a.name));
+  const pref = ['odt', 'hwpx', 'docx', 'hwp', 'pdf'], ext = a => a.file.split('.').pop().toLowerCase();
+  return ok.sort((a, b) => (ymdOfName(b.name) || '').localeCompare(ymdOfName(a.name) || '') || pref.indexOf(ext(a)) - pref.indexOf(ext(b)))[0] || null;
+}
+async function loadPriorDoc(c) {
+  const a = priorAttachment(c); if (!a || DOCF.srcDoc === a.id || DOCF.type === 'prior') return false;
+  // 같은 공문이 pdf·odt 둘 다 있으면 표까지 읽히는 쪽부터
+  const same = (c.attachments || []).filter(x => x.folder === a.folder && baseOfName(x.name) === baseOfName(a.name)), pref = ['odt', 'hwpx', 'docx', 'hwp', 'pdf'];
+  same.sort((x, y) => pref.indexOf(x.file.split('.').pop().toLowerCase()) - pref.indexOf(y.file.split('.').pop().toLowerCase()));
+  let p = null, used = null;
+  for (const x of same) { try { const blob = await (await fetch(`/api/cases/${c.id}/attachments/${x.id}?dl=1`)).blob(); const fd = new FormData(); fd.append('file', new File([blob], x.name), x.name);
+      const r = await api('POST', '/api/extract', fd); const q = r.ok ? parseGongmun(r.text, r.tables, r.merged) : null; if (q && (!p || q.units.length > p.units.length)) { p = q; used = x; if (q.units.length) break; } } catch {} }
+  if (DOCF.caseId !== c.id) return false; // 읽는 사이에 다른 건을 골랐다
+  DOCF.srcDoc = a.id; if (!p) return false;
+  const f = DOCF, has = u => (u || []).some(x => UNIT_COLS.some(([k]) => String(x[k] || '').trim()) && (x.area || x.kind || x.dong));
+  if (p.owner && !f.owner) f.owner = p.owner; if (p.ownerAddr && !f.ownerAddr) f.ownerAddr = p.ownerAddr;
+  if (p.address && (!f.address || !/(리|동|가)\s*(산\s*)?\d/.test(f.address))) f.address = p.address; // 폴더 이름에는 리가 없으므로 공문의 지번을 쓴다
+  if (p.siteDesc && !f.siteDesc && norm(p.siteDesc) !== norm(f.address)) f.siteDesc = p.siteDesc;
+  if (p.zone && !f.zone) f.zone = p.zone;
+  if (p.units.length && !has(c.units)) f.units = p.units.map(u => ({ ...blankUnit(), ...u }));
+  if (p.articles.length && !f.articles.length) f.articles = [...p.articles];
+  if (p.tag && !/#$/.test(f.tag || '')) f.tag = p.tag;
+  // 1번 문장에 들어갈 "이전 공문": 바로 앞 단계가 사전통지일 때만 이 공문의 번호·시행일을 쓴다
+  const lastSent = [...c.history].filter(x => ['사전통지', '시정명령', '시정촉구'].includes(x.kind)).sort((x, y) => String(x.date).localeCompare(String(y.date))).pop();
+  if (!lastSent || lastSent.kind === '사전통지') { if (p.docNo) f.refNo = p.docNo; const d = p.date || ymdOfName(used.name) || (lastSent && lastSent.date) || ''; if (d) f.refDate = d; }
+  f.srcName = used.name; f.seen = { case: 1, type: 1, recv: 1, addr: 1, site: 1, zone: 1, units: 1, arts: 1 }; f.stepKey = 'ref';
+  return true;
+}
 function viewDocs() {
   if (!DOCF.date) DOCF.date = today();
   if (S.docCase) { const c = S.cases.find(x => x.id === S.docCase); if (c) fillDocFromCase(c); S.docCase = null; }
@@ -213,6 +248,7 @@ function viewDocs() {
   const listId = 'caseList', picked = S.cases.find(x => x.id === f.caseId);
   const pick = h('input', { type: 'text', list: listId, placeholder: '관리번호·지번·건축주로 찾기', value: picked ? caseLabel(picked) : '',
     oninput: e => { const c = S.cases.find(x => caseLabel(x) === e.target.value); if (c) { fillDocFromCase(c); render(); } else if (f.caseId) { f.caseId = ''; render(); } } });
+  if (picked && f.type !== 'prior' && f.srcDoc === '' && priorAttachment(picked)) { f.srcDoc = 'loading'; loadPriorDoc(picked).then(ok => { if (f.srcDoc === 'loading') f.srcDoc = 'none'; if (ok) { toast(`기존 사전통지 공문(${f.srcName})의 내용을 반영했습니다 · 1번 문장과 시정기간을 확인하세요`); if (S.view === 'docs') render(); } }); }
   const record = async () => {
     const c = S.cases.find(x => x.id === f.caseId);
     if (!c) return toast('대장에서 대상 건을 먼저 선택해 주세요', true);
@@ -230,14 +266,14 @@ function viewDocs() {
   };
   const printDoc = () => { $('#printArea').replaceChildren(buildPaper()); window.print(); };
   const textOf = () => { const t = tpl(f.type), { map } = docValues(); const tbl = ['가. 위반건축물 내용', `  - 대지위치 : ${map.대지위치}`, `  - 지역지구 : ${map.지역지구}`, '  - 동(층)별개요', UNIT_COLS.map(c => c[1]).join('\t'), ...docUnits().map(u => UNIT_COLS.map(([k]) => u[k]).join('\t')), `합 계\t\t\t\t\t${unitSum(f.units)}`].join('\n');
-    return `제목  ${fillTpl(t.title, map)}\n\n${fillTpl(t.body, map).replace('{{표}}', tbl)}`; };
+    return `제목  ${fillTpl(t.title, map)}\n\n${fillTpl(bodyOf(t), map).replace('{{표}}', tbl)}`; };
   const copyDoc = async () => { try { await navigator.clipboard.writeText(textOf()); toast('제목과 본문을 복사했습니다 · 한글/온나라에 붙여 넣으세요'); } catch { toast('복사에 실패했습니다', true); } };
   const saveOdt = async () => {
     if (!f.owner.trim() || !f.address.trim()) return toast('건축주와 지번을 입력해 주세요', true);
     if (!f.articles.length) return toast('건축법 위반조항을 선택해 주세요', true);
     if (f.type !== 'prior' && !f.refNo.trim()) return toast('이전 공문 문서번호를 입력해 주세요(1번 문장에 들어갑니다)', true);
     const { map } = docValues(), title = fillTpl(tpl(f.type).title, map);
-    const vals = { 머리말: S.set.slogan || '', 수신: docRecv(), 제목: title, 관련문서: map.관련문서, 지번: map.지번, 조항: map.조항, 기한: map.시정기한, 대지위치: map.대지위치, 지역지구: map.지역지구, 합계: unitSum(f.units),
+    const vals = { 머리말: S.set.slogan || '', 수신: docRecv(), 제목: title, 관련문서: map.관련문서, 첫문장: docLine1(), 지번: map.지번, 조항: map.조항, 기한: map.시정기한, 대지위치: map.대지위치, 지역지구: map.지역지구, 합계: unitSum(f.units),
       건축주: f.owner, 건축주주소: f.ownerAddr, 시행번호: f.docNo ? `${S.set.dept}-${f.docNo}` : '', 전화: S.set.tel || '', 팩스: S.set.fax || '', 전자우편: S.set.email || '' };
     try { const n = await download('/api/doc/odt', { type: f.type, name: title.replace(/#/g, ''), vals, units: docUnits().map(u => UNIT_COLS.map(([k]) => String(u[k] ?? ''))), spans: unitSpans(docUnits()) }, '공문.odt'); toast(`양식 파일 저장: ${n}`); } catch (e) { fail(e); }
   };
@@ -292,10 +328,13 @@ function viewDocs() {
     if (['notice', 'levy'].includes(f.type)) step('amount', '이행강제금액', { hl: ['이행강제금액'], val: () => f.amount ? won(f.amount) + '원' : '', body: () => [field('이행강제금액(원)', bind('amount', h('input', { type: 'number', min: 0, step: 10, value: f.amount })))] });
   }
   step('arts', '위반조항', { hl: ['조항', '위반조항'], val: () => f.articles.join(', '), body: () => [h('div', { class: 'f full' }, h('span', {}, '건축법 위반조항'), articleChecks(f.articles, () => redraw()))] });
+  if (odt && f.type !== 'prior') step('ref', '1번 문장 (이전 공문)', { hl: ['관련문서'], val: () => f.line1.trim() ? f.line1.trim() : f.refNo ? `${S.set.dept}-${f.refNo} (${f.refDate || '시행일 미입력'})` : '',
+    body: () => { const ta = h('textarea', { rows: 2, placeholder: line1Default() }, f.line1); ta.addEventListener('input', () => { f.line1 = ta.value; redraw(); });
+      return [field('이전 공문 문서번호', tin('refNo', '예) 40167')), field('이전 공문 시행일', bind('refDate', h('input', { type: 'date', value: f.refDate }))),
+        h('label', { class: 'f full' }, h('span', {}, '1번 문장 직접 고치기 (비워 두면 위 번호·시행일로 자동 작성)'), ta)]; } });
   step('dates', '시행일·기한', { visit: true, hl: ['시정기한', '시행일자', '시정기간'], val: () => `시행 ${f.date} · ${DOCS[f.type].dueLabel} ${docValues().due || '미정'}`,
     body: () => [field('시행일자', bind('date', h('input', { type: 'date', value: f.date }))), field('시정기간', periodSel()), h('label', { class: 'f full' }, dueLabel, dueInput)] });
-  if (odt && f.type !== 'prior') step('ref', '이전 공문', { hl: ['관련문서'], val: () => f.refNo ? `${S.set.dept}-${f.refNo} (${f.refDate || '시행일 미입력'})` : '',
-    body: () => [field('이전 공문 문서번호', tin('refNo', '예) 40167')), field('이전 공문 시행일', bind('refDate', h('input', { type: 'date', value: f.refDate })))] });
+
   step('no', odt ? '제목 꼬리표·문서번호' : '문서번호', { opt: !odt, hl: ['제목꼬리', '문서번호'], val: () => [odt && f.tag, f.docNo && `${S.set.dept}-${f.docNo}`].filter(Boolean).join(' · '),
     body: () => [odt ? field('제목 꼬리표 (읍면-이름)', tin('tag', '고산-홍길#')) : null, field(odt ? '문서번호 (시행) — 나중에 넣어도 됩니다' : '문서번호', tin('docNo', '예) 12345'))] });
   f.seen = f.seen || {};
@@ -324,6 +363,7 @@ function viewDocs() {
   stepsBox.addEventListener('input', () => { const b = stepsBox.querySelector('[data-next]'), st = steps.find(s => s.key === f.stepKey); if (b && st && st.opt) b.textContent = st.val() ? '다음' : '건너뛰기'; });
   const left = h('div', {}, picked ? flowPanel(picked) : null, h('div', { class: 'card', style: picked ? 'margin-top:16px' : '' },
     h('div', { class: 'row', style: 'justify-content:space-between;margin-bottom:12px' }, prog, h('button', { class: 'btn sm', onclick: () => { f.showAll = !f.showAll; render(); } }, f.showAll ? '한 칸씩 입력' : '한 번에 보기')),
+    f.srcName && picked && f.type !== 'prior' ? h('p', { class: 'note', id: 'srcNote', style: 'margin:0 0 12px' }, `기존 사전통지 공문 “${f.srcName}”의 내용(수신·지번·대지위치·지역지구·동(층)별개요·위반규정)을 그대로 반영했습니다. 1번 문장과 시정기간만 확인해 고치면 됩니다.`) : null,
     stepsBox,
     h('div', { class: 'row', style: 'margin-top:16px' }, odt ? h('button', { class: 'btn pri', onclick: saveOdt }, '양식 파일(.odt) 저장') : null, h('button', { class: 'btn' + (odt ? '' : ' pri'), onclick: printDoc }, '인쇄 / PDF 저장'), h('button', { class: 'btn', onclick: copyDoc }, '본문 복사'), h('button', { class: 'btn', onclick: record }, '대장에 반영')),
     h('p', { class: 'note', style: 'margin:14px 0 0' }, odt ? '양식 파일(.odt)은 보내주신 기안문 틀 그대로이며 제목·1번·2번·가·나·다 항목만 바뀝니다. 한글이나 온나라 문서편집기에서 열어 쓰세요. 오른쪽은 내용 확인용 미리보기입니다.'
