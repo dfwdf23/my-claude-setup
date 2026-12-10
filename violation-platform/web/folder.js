@@ -6,7 +6,25 @@ const DOC_EXT = ['hwp', 'hwpx', 'odt', 'docx', 'xlsx', 'xlsm', 'pdf', 'txt'];
 const ATT_EXT = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'heic', 'pdf', 'hwp', 'hwpx', 'odt', 'doc', 'docx', 'xls', 'xlsx', 'txt', 'zip'];
 const extOfName = n => (/\.([^.\\/]+)$/.exec(n) || [, ''])[1].toLowerCase();
 const spaced = w => [...w].join('\\s*'); // "대지위치" → 글자 사이 공백 허용("대 지 위 치")
-const ADDR_RE = /((?:[가-힣]+(?:특별시|광역시|특별자치시|도|시)\s+)?(?:[가-힣]+(?:시|군|구)\s+){0,2}[가-힣0-9]+(?:동|리|가|읍|면)\s*(?:산\s*)?\d+(?:\s*-\s*\d+)?(?:\s*번지)?)/;
+// 지번 주소: "○○동 12-3", "○○면-123-4"(읍면과 지번을 줄표로 이은 폴더 이름), "○○리 산 12", "123-4번지" 를 모두 받는다
+const ADDR_RE = /((?:[가-힣]+(?:특별시|광역시|특별자치시|도|시)\s+)?(?:[가-힣]+(?:시|군|구)\s+){0,2}[가-힣0-9]+(?:동|리|가|읍|면)(?:\s*-\s*|\s*)(?:산\s*)?\d+(?:\s*-\s*\d+)?(?:\s*번지)?)/;
+const cleanAddr = m => m.replace(/\s+/g, ' ').replace(/(동|리|가|읍|면)\s*-\s*(?=산|\d)/, '$1 ').replace(/\s*-\s*/, '-').replace(/\s*번지$/, '').trim();
+
+// ── 단계 폴더 규칙: [폴더 이름(띄어쓰기·괄호 없이), 화면 이름, 처리단계, 이력 종류] — 뒤로 갈수록 나중 단계
+const STAGE_DIRS = [['사전통지', '사전통지', '사전통지', '사전통지'], ['시정명령1차', '시정명령1차', '시정명령', '시정명령'], ['시정명령2차', '시정명령2차', '시정촉구', '시정촉구'],
+  ['이행강제금부과계고', '이행강제금 부과 계고', '부과예고', '부과예고'], ['이행강제금부과', '이행강제금 부과', '이행강제금 부과', '이행강제금 부과'], ['시정완료', '시정완료', '시정완료', '시정완료 확인']];
+const STAGE_ALIAS = { '1차시정명령': 1, '2차시정명령': 2, '이행강제금부과예고': 3, '이행강제금계고': 3, '부과계고': 3, '부과예고': 3 };
+const stageDirIdx = name => { const n = String(name || '').replace(/[\s()（）\[\]{}_\-.·,]/g, ''); const i = STAGE_DIRS.findIndex(d => d[0] === n); return i >= 0 ? i : (n in STAGE_ALIAS ? STAGE_ALIAS[n] : -1); };
+const baseOfName = n => n.replace(/\.[^.\\/]+$/, '');
+// 파일 이름 앞의 시행일(YYMMDD) → YYYY-MM-DD. 날짜가 아니면 ''
+function ymdOfName(n) { const m = /^(\d{2})(\d{2})(\d{2})(?=\D|$)/.exec(n); if (!m || +m[2] < 1 || +m[2] > 12 || +m[3] < 1 || +m[3] > 31) return ''; const yy = +m[1], now = new Date().getFullYear() % 100; return `${yy > now + 1 ? 19 : 20}${m[1]}-${m[2]}-${m[3]}`; }
+// 폴더 이름에서 건축주·지번: "홍길동(○○면-123-4)" → 홍길동 / ○○면 123-4, "○○면-56" → (건축주는 윗폴더 이름)
+function folderHint(dirName, parentName) {
+  const m = ADDR_RE.exec(dirName || ''), address = m ? cleanAddr(m[1]) : '';
+  const who = t => String(t || '').replace(ADDR_RE, ' ').replace(/[()（）\[\]]/g, ' ').replace(/\s+/g, ' ').trim();
+  const owner = who(dirName) || (address ? who(parentName) : '');
+  return { address: address ? fullAddr(address) : '', owner, dong: (/([가-힣0-9]+(?:읍|면|동))(?=\s|$)/.exec(address) || [, ''])[1] };
+}
 const DATE_RE = /(?:19|20)\d{2}\s*[.\-/년]\s*\d{1,2}\s*[.\-/월]\s*\d{1,2}/g;
 
 function guessCase(folder, fileNames, docs) {
@@ -15,7 +33,7 @@ function guessCase(folder, fileNames, docs) {
     for (const l of labels) { const m = new RegExp('(?:^|[\\s(\\[])' + spaced(l) + '\\s*(?:\\([^)\\n]{0,12}\\))?\\s*[:：]?[ \\t]*\\n?[ \\t]*([^\\n\\t]{1,90})').exec(text); if (m && m[1].trim()) return m[1].trim(); }
     return '';
   };
-  const firstAddr = s => { const m = ADDR_RE.exec(s || ''); return m ? m[1].replace(/\s+/g, ' ').replace(/\s*-\s*/, '-').replace(/\s*번지$/, '').trim() : ''; };
+  const firstAddr = s => { const m = ADDR_RE.exec(s || ''); return m ? cleanAddr(m[1]) : ''; };
   const c = {};
   c.address = firstAddr(after('대지위치', '위반건축물소재지', '건축물소재지', '소재지', '위치', '지번')) || firstAddr(folder) || firstAddr(text);
   c.dong = (/([가-힣0-9]+(?:동|리|가))\s*(?:산\s*)?\d/.exec(c.address) || [, ''])[1];
@@ -42,8 +60,10 @@ function guessCase(folder, fileNames, docs) {
   c.articles = ARTICLES.filter(a => new RegExp('제\\s*' + /제(\d+)조/.exec(a)[1] + '\\s*조(?!\\s*의)').test(text));
   // 처리단계는 문서 제목(파일 이름과 각 문서 첫머리)으로 판단한다. 본문의 "이행강제금이 부과되며" 같은 안내 문구에 속지 않게.
   const heads = fileNames.join('\n') + '\n' + folder + '\n' + docs.map(d => d.text.replace(/\s+/g, ' ').slice(0, 160)).join('\n');
-  c.stage = /이행\s*강제금\s*부과(?!\s*예고)/.test(heads) && !/부과\s*예고|계고/.test(heads.replace(/이행\s*강제금\s*부과\s*예고/g, '')) && /부과\s*(통지|처분|고지)|이행\s*강제금\s*부과(?!\s*예고)/.test(heads.replace(/이행\s*강제금\s*부과\s*예고/g, '')) ? '이행강제금 부과'
-    : /부과\s*예고|계고/.test(heads) ? '부과예고' : /시정\s*촉구|2차\s*시정/.test(heads) ? '시정촉구' : /시정\s*명령/.test(heads) ? '시정명령' : /사전\s*통지/.test(heads) ? '사전통지' : /현장\s*조사|출장|복명/.test(heads) ? '현장조사' : '접수';
+  // 가장 나중 단계를 고른다. "이행강제금 부과 계고/예고"는 계고로만 세고, 그것 말고 부과 공문이 따로 있으면 부과로 본다.
+  const noPre = heads.replace(/이행\s*강제금\s*부과\s*\(?\s*(?:예고|계고)/g, ' 계고 ');
+  c.stage = /이행\s*강제금\s*부과|부과\s*(?:통지|처분|고지)/.test(noPre) ? '이행강제금 부과'
+    : /부과\s*예고|계고/.test(heads) ? '부과예고' : /시정\s*촉구|[2-9]\s*차\s*시정|시정\s*명령\s*\(?\s*[2-9]\s*차/.test(heads) ? '시정촉구' : /시정\s*명령/.test(heads) ? '시정명령' : /사전\s*통지/.test(heads) ? '사전통지' : /현장\s*조사|출장|복명/.test(heads) ? '현장조사' : '접수';
   if (/시정\s*완료|원상\s*복구\s*완료|철거\s*완료|자진\s*철거|종결/.test(fileNames.join('\n') + '\n' + folder)) c.stage = '시정완료';
   return c;
 }
@@ -58,47 +78,82 @@ function progressBox(title) {
 async function importFolder() {
   const ai = S.set.ai || {};
   const pick = h('input', { type: 'file', webkitdirectory: true, multiple: true });
-  const depth = sel([['1', '고른 폴더 바로 아래 폴더 하나 = 1건'], ['2', '두 단계 아래 폴더 하나 = 1건 (예: 연도 › 건)'], ['leaf', '파일이 들어 있는 폴더마다 1건']], '1');
+  const depth = sel([['auto', '단계 폴더 자동 인식 — 사전통지·시정명령1차… 폴더의 바로 위 폴더 = 1건'], ['1', '고른 폴더 바로 아래 폴더 하나 = 1건'], ['2', '두 단계 아래 폴더 하나 = 1건 (예: 연도 › 건)'], ['leaf', '파일이 들어 있는 폴더마다 1건']], 'auto');
   const useAI = h('input', { type: 'checkbox', style: 'width:auto', checked: !!ai.enabled && !!ai.model });
   const files = await modal({ title: '폴더에서 가져오기', body: h('div', {},
     h('p', { style: 'margin-top:0' }, '위반건축물 자료가 건별 폴더로 정리된 상위 폴더를 고르세요. 폴더 이름과 그 안의 한글(hwp·hwpx)·워드·엑셀·PDF·텍스트 문서를 읽어 지번, 건축주, 위반내용 등을 자동으로 채웁니다. 등록 전에 표로 확인하고 고칠 수 있습니다.'),
     h('div', { class: 'form', style: 'grid-template-columns:1fr' }, field('폴더 선택', pick), field('폴더 구조', depth)),
+    h('p', { class: 'small muted', style: 'margin:8px 0 0' }, '단계 폴더 자동 인식: “읍면 › 건축주(읍면-지번) › 사전통지·시정명령1차·시정명령2차·이행강제금 부과 계고·이행강제금 부과·시정완료” 또는 “읍면 › 건축주 › 읍면-지번 › 단계 폴더” 구조를 읽습니다. 건축주·지번·처리단계는 폴더 이름에서, 시행일은 파일 이름 앞의 YYMMDD에서 가져옵니다.'),
     ai.enabled && ai.model ? h('label', { class: 'row small', style: 'margin-top:12px;font-weight:600' }, useAI, `로컬 AI(${ai.model})로 한 번 더 읽기 — 이 PC 안에서만 처리, 건당 시간이 더 걸립니다`) : h('p', { class: 'small muted', style: 'margin-bottom:0' }, '규칙 기반으로 읽습니다. 문서 양식이 제각각이라 인식이 부족하면 설정 › 로컬 AI에서 PC 내부 전용 AI를 켤 수 있습니다.'),
     h('p', { class: 'note', style: 'margin:12px 0 0' }, '브라우저가 “파일을 업로드하시겠습니까?”라고 물으면 허용하세요. 파일은 이 PC 안의 프로그램으로만 전달되고 외부로 나가지 않습니다.')),
     buttons: [{ label: '취소', value: null }, { label: '읽기 시작', cls: 'pri', onclick: () => pick.files.length ? [...pick.files] : (toast('폴더를 선택해 주세요', true), false) }] });
   if (!files) return;
+  const auto = depth.value === 'auto';
 
   // 1) 폴더별로 묶기
   const groups = new Map(); let loose = 0;
+  const stageOf = new Map();   // 파일 → 단계 폴더 번호(자동 인식일 때만)
+  const hintOf = new Map();    // 건 폴더 → 폴더 이름에서 읽은 건축주·지번
+  const notCase = new Map();   // 건으로 못 본 폴더 → 파일 수
+  const listed = [];
   for (const f of files) {
     const parts = (f.webkitRelativePath || f.name).split('/'); // [고른폴더, ..., 파일]
     if (/^(\.|~\$|Thumbs\.db$|desktop\.ini$)/i.test(parts[parts.length - 1])) continue;
-    const dirs = parts.slice(1, -1);
-    let key;
-    if (depth.value === 'leaf') key = dirs.join('/');
-    else { const d = +depth.value; if (dirs.length < d) { loose++; continue; } key = dirs.slice(0, d).join('/'); }
-    if (!key) { loose++; continue; }
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(f);
+    listed.push([f, parts]);
   }
-  if (!groups.size) return toast('건으로 볼 하위 폴더를 찾지 못했습니다. 폴더 구조 선택을 바꿔 보세요.', true);
+  if (auto) {
+    // 단계 폴더의 바로 위 폴더가 1건. 먼저 건 폴더를 모두 찾고, 그 폴더 바로 아래에 놓인 파일(단계 폴더 밖)도 같은 건에 넣는다.
+    const dirsOf = parts => parts.slice(0, -1); // 고른 폴더 자신이 건일 수도 있으므로 맨 위 폴더도 포함
+    for (const [f, parts] of listed) { const d = dirsOf(parts), i = d.findIndex((x, k) => k > 0 && stageDirIdx(x) >= 0); if (i < 1) continue;
+      const key = d.slice(0, i).join('/'); if (!groups.has(key)) { groups.set(key, []); hintOf.set(key, folderHint(d[i - 1], i >= 2 ? d[i - 2] : '')); }
+      groups.get(key).push(f); stageOf.set(f, stageDirIdx(d[i])); }
+    for (const [f, parts] of listed) { if (stageOf.has(f)) continue; const d = dirsOf(parts).join('/');
+      const key = [...groups.keys()].filter(k => d === k || d.startsWith(k + '/')).sort((a, b) => b.length - a.length)[0];
+      if (key) groups.get(key).push(f); else notCase.set(d, (notCase.get(d) || 0) + 1); }
+    if (!groups.size) return toast('단계 폴더(사전통지·시정명령1차·시정명령2차·이행강제금 부과 계고·이행강제금 부과·시정완료)를 찾지 못했습니다. 폴더 구조 선택을 바꿔 보세요.', true);
+  } else {
+    for (const [f, parts] of listed) {
+      const dirs = parts.slice(1, -1);
+      let key;
+      if (depth.value === 'leaf') key = dirs.join('/');
+      else { const d = +depth.value; if (dirs.length < d) { loose++; continue; } key = dirs.slice(0, d).join('/'); }
+      if (!key) { loose++; continue; }
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(f);
+    }
+    if (!groups.size) return toast('건으로 볼 하위 폴더를 찾지 못했습니다. 폴더 구조 선택을 바꿔 보세요.', true);
+  }
   if (groups.size > 3000) return toast('한 번에 3,000건(폴더)까지 가져올 수 있습니다. 폴더를 나눠서 가져와 주세요.', true);
 
   // 2) 문서 읽기
   const prog = progressBox('폴더를 읽는 중입니다');
   const rows = []; let gi = 0, aiFail = 0;
-  const have = new Set(S.cases.map(c => norm(c.address)).filter(Boolean));
+  const have = new Set(S.cases.map(c => norm(auto ? fullAddr(c.address) : c.address)).filter(Boolean));
+  const dirPath = f => (f.webkitRelativePath || f.name).split('/').slice(0, -1).join('/');
+  const DOC_PREF = ['odt', 'hwpx', 'docx', 'hwp', 'xlsx', 'xlsm', 'txt', 'pdf']; // 같은 이름이면 글자가 잘 읽히는 형식부터
   try {
     for (const [key, fs] of groups) {
       gi++;
       const folder = key.split('/').pop(), names = fs.map(f => f.name);
       const rank = f => (/위반|시정|조사|복명|통지|명령|부과|대장/.test(f.name) ? 0 : 1) * 1e12 + f.size;
-      const docFiles = fs.filter(f => DOC_EXT.includes(extOfName(f.name)) && f.size <= 40 * 1048576 && f.size > 0).sort((a, b) => rank(a) - rank(b)).slice(0, 8);
+      // 같은 폴더의 같은 이름(pdf·odt)은 한 묶음으로 보고 하나만 읽는다
+      const units = new Map();
+      for (const f of fs.filter(f => DOC_EXT.includes(extOfName(f.name)) && f.size <= 40 * 1048576 && f.size > 0).sort((a, b) => rank(a) - rank(b))) {
+        const k = dirPath(f) + '/' + baseOfName(f.name).toLowerCase(); if (!units.has(k)) units.set(k, { files: [], stage: stageOf.has(f) ? stageOf.get(f) : -1 }); units.get(k).files.push(f); }
+      let order = [...units.values()];
+      if (auto) { // 단계 폴더마다 최소 1개(날짜 이름이 붙은 공문 우선)를 먼저 넣고, 남는 자리를 순위대로 채운다
+        const first = []; for (let st = STAGE_DIRS.length - 1; st >= 0; st--) { const u = order.filter(u => u.stage === st).sort((a, b) => (ymdOfName(b.files[0].name) ? 1 : 0) - (ymdOfName(a.files[0].name) ? 1 : 0))[0]; if (u) first.push(u); }
+        order = [...first, ...order.filter(u => !first.includes(u))]; }
+      order = order.slice(0, Math.max(8, auto ? new Set(order.filter(u => u.stage >= 0).map(u => u.stage)).size : 0));
       const docs = [], unread = [];
-      for (const f of docFiles) {
-        prog.set(`${gi} / ${groups.size} 폴더 · ${folder}\n${f.name}`);
-        try { const fd = new FormData(); fd.append('file', f, f.name); const r = await api('POST', '/api/extract', fd); if (r.ok && r.text.trim()) docs.push({ name: f.name, text: r.text }); else unread.push(`${f.name}: ${r.note || '내용 없음'}`); }
-        catch (e) { unread.push(`${f.name}: ${e.message}`); }
+      for (const u of order) {
+        const tries = [...u.files].sort((a, b) => DOC_PREF.indexOf(extOfName(a.name)) - DOC_PREF.indexOf(extOfName(b.name))); let got = false, why = '';
+        for (const f of tries) {
+          prog.set(`${gi} / ${groups.size} 폴더 · ${folder}\n${f.name}`);
+          try { const fd = new FormData(); fd.append('file', f, f.name); const r = await api('POST', '/api/extract', fd); if (r.ok && r.text.trim()) { docs.push({ name: f.name, text: r.text }); got = true; break; } why = `${f.name}: ${r.note || '내용 없음'}`; }
+          catch (e) { why = `${f.name}: ${e.message}`; }
+        }
+        if (!got) unread.push(why);
       }
       const g = guessCase(folder, names, docs);
       if (useAI.checked && docs.length) {
@@ -114,7 +169,24 @@ async function importFolder() {
           g.usedAI = true;
         } catch (e) { aiFail++; }
       }
-      rows.push({ key, folder, files: fs, g, docs: docs.length, unread, on: !!g.address && !have.has(norm(g.address)), dup: !!g.address && have.has(norm(g.address)) });
+      const row = { key, folder, files: fs, g, docs: docs.length, unread, history: [], stages: [] };
+      if (auto) {
+        // 폴더 이름의 건축주·지번이 본문 추측보다 우선
+        const hint = hintOf.get(key) || {}; if (hint.address) { g.address = hint.address; g.dong = hint.dong || g.dong; } if (hint.owner) g.owner = hint.owner;
+        // 단계 폴더별 공문 → 처분 이력. 같은 이름의 pdf/odt는 하나로 합치고, 시행일은 파일 이름 앞의 YYMMDD
+        let last = -1;
+        for (let st = 0; st < STAGE_DIRS.length; st++) { const inSt = fs.filter(f => stageOf.get(f) === st && f.size > 0); if (!inSt.length) continue; last = st; row.stages.push(STAGE_DIRS[st][1]);
+          const byBase = new Map(); for (const f of inSt) { const d = ymdOfName(f.name); if (!d || !['pdf', 'odt', 'hwp', 'hwpx', 'docx'].includes(extOfName(f.name)) || /붙임|첨부/.test(f.name)) continue; const b = baseOfName(f.name); if (!byBase.has(b.toLowerCase())) byBase.set(b.toLowerCase(), { date: d, name: b }); }
+          let items = [...byBase.values()].sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name));
+          if (!items.length) { const t = Math.min(...inSt.map(f => f.lastModified || Date.now())), d = new Date(t); items = [{ date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, name: `${STAGE_DIRS[st][1]} (시행일 미상 · 파일 수정일)` }]; }
+          items.forEach((it, i) => row.history.push({ id: uid(), date: it.date, kind: STAGE_DIRS[st][3], note: it.name + (items.length > 1 && !/\d\s*차/.test(it.name.replace(/시정명령\s*\(?\d\s*차\)?/, '')) ? ` · ${STAGE_DIRS[st][1]} 폴더 ${i + 1}번째` : '') })); }
+        if (last >= 0) g.stage = STAGE_DIRS[last][2]; // 파일이 든 단계 폴더 중 가장 나중 단계
+        if (row.history.length) g.receivedDate = [...row.history].sort((a, b) => a.date.localeCompare(b.date))[0].date;
+      }
+      row.big = fs.filter(f => f.size > 30 * 1048576).map(f => f.name);
+      row.badExt = fs.filter(f => f.size > 0 && f.size <= 30 * 1048576 && !ATT_EXT.includes(extOfName(f.name))).map(f => f.name);
+      row.on = !!g.address && !have.has(norm(g.address)); row.dup = !!g.address && have.has(norm(g.address));
+      rows.push(row);
     }
   } finally { prog.close(); }
 
@@ -124,13 +196,17 @@ async function importFolder() {
   const cell = (r, k, w, type) => h('td', {}, h('input', { type: type || 'text', value: r.g[k] || '', style: `min-width:${w}px;padding:6px 8px`, 'aria-label': k, oninput: e => { r.g[k] = type === 'number' ? +e.target.value || 0 : e.target.value; if (k === 'address') drawSum(); } }));
   for (const r of rows) tbody.append(h('tr', { style: 'cursor:default' },
     h('td', {}, h('input', { type: 'checkbox', style: 'width:auto', checked: r.on, 'aria-label': r.folder + ' 등록', onchange: e => { r.on = e.target.checked; drawSum(); } })),
-    h('td', { style: 'min-width:190px;max-width:260px' }, h('div', { style: 'font-weight:600;overflow-wrap:anywhere' }, r.folder), h('div', { class: 'small muted' }, `파일 ${r.files.length}개 · 문서 ${r.docs}개 읽음` + (r.dup ? ' · 대장에 있음' : '') + (r.g.usedAI ? ' · AI' : '')),
-      r.unread.length ? h('div', { class: 'small', style: 'color:var(--warn)', title: r.unread.join('\n') }, `못 읽은 문서 ${r.unread.length}개`) : null),
+    h('td', { style: 'min-width:190px;max-width:260px' }, h('div', { style: 'font-weight:600;overflow-wrap:anywhere' }, auto ? r.key.split('/').slice(1).join(' › ') || r.folder : r.folder), h('div', { class: 'small muted' }, `파일 ${r.files.length}개 · 문서 ${r.docs}개 읽음` + (r.dup ? ' · 대장에 있음' : '') + (r.g.usedAI ? ' · AI' : '')),
+      auto ? h('div', { class: 'small muted', title: r.history.map(x => `${x.date} ${x.kind} ${x.note}`).join('\n') }, `처분 이력 ${r.history.length}개 · ${r.stages.join(', ')}`) : null,
+      r.unread.length ? h('div', { class: 'small', style: 'color:var(--warn)', title: r.unread.join('\n') }, `못 읽은 문서 ${r.unread.length}개`) : null,
+      r.big.length ? h('div', { class: 'small', style: 'color:var(--warn);overflow-wrap:anywhere' }, `30MB 초과로 첨부 제외: ${r.big.join(', ')}`) : null,
+      auto && r.badExt.length ? h('div', { class: 'small', style: 'color:var(--warn);overflow-wrap:anywhere' }, `첨부할 수 없는 형식: ${r.badExt.join(', ')}`) : null),
     cell(r, 'address', 170), cell(r, 'owner', 80), h('td', {}, sel(VTYPES, r.g.vtype, { style: 'padding:6px 8px;min-width:120px', oninput: e => { r.g.vtype = e.target.value; } })),
     cell(r, 'area', 70, 'number'), cell(r, 'receivedDate', 130, 'date'), h('td', {}, sel(STAGES, r.g.stage, { style: 'padding:6px 8px;min-width:120px', oninput: e => { r.g.stage = e.target.value; } })), cell(r, 'desc', 220)));
   drawSum();
   const go1 = await modal({ title: '읽은 내용 확인', wide: true, body: h('div', { style: 'white-space:normal' }, h('p', { style: 'margin-top:0' }, '자동으로 읽은 값입니다. 틀린 칸은 바로 고치고, 등록하지 않을 폴더는 체크를 푸세요. 지번이 비어 있는 폴더는 등록되지 않습니다. 폴더 안의 사진·문서는 해당 건의 첨부로 함께 들어갑니다.'),
-    h('div', { class: 'tablewrap', style: 'max-height:52vh;box-shadow:none;border:1px solid var(--line)' }, h('table', { class: 't', style: 'min-width:1180px' }, h('thead', {}, h('tr', {}, ['', '폴더', '대지위치(지번)', '건축주', '위반유형', '면적(㎡)', '접수(적발)일', '처리단계', '위반내용'].map(x => h('th', { style: 'cursor:default' }, x)))), tbody)), h('div', { style: 'margin-top:10px' }, sum)),
+    h('div', { class: 'tablewrap', style: 'max-height:52vh;box-shadow:none;border:1px solid var(--line)' }, h('table', { class: 't', style: 'min-width:1180px' }, h('thead', {}, h('tr', {}, ['', '폴더', '대지위치(지번)', '건축주', '위반유형', '면적(㎡)', '접수(적발)일', '처리단계', '위반내용'].map(x => h('th', { style: 'cursor:default' }, x)))), tbody)), h('div', { style: 'margin-top:10px' }, sum),
+    auto && notCase.size ? h('div', { class: 'note warn', id: 'notCase', style: 'margin-top:10px' }, h('b', {}, `건으로 못 본 폴더 ${notCase.size}개`), ' — 단계 폴더가 없어 건으로 만들지 않았습니다.', h('div', { class: 'small', style: 'margin-top:4px;overflow-wrap:anywhere' }, [...notCase].map(([d, n]) => `${d.split('/').slice(1).join(' › ') || d} (파일 ${n}개)`).join(' · '))) : null),
     buttons: [{ label: '취소', value: false }, { label: '등록', cls: 'pri', value: true }] });
   if (!go1) return;
   const todo = rows.filter(r => r.on && String(r.g.address || '').trim());
@@ -145,12 +221,12 @@ async function importFolder() {
       const g = r.g;
       try {
         const c = await saveCase({ ...blankCase(), source: '기타', address: g.address.trim(), dong: g.dong || '', owner: g.owner || '', ownerAddr: g.ownerAddr || '', phone: g.phone || '', vtype: g.vtype, desc: g.desc || '', structure: g.structure || '', use: g.use || '',
-          area: +g.area || 0, receivedDate: g.receivedDate || '', dueDate: g.dueDate || '', stage: g.stage, articles: g.articles || [], memo: `폴더에서 가져옴: ${r.key}` });
+          area: +g.area || 0, receivedDate: g.receivedDate || '', dueDate: g.dueDate || '', stage: g.stage, articles: g.articles || [], history: r.history, memo: `폴더에서 가져옴: ${r.key}` });
         done++;
         for (const f of r.files) {
           if (!ATT_EXT.includes(extOfName(f.name)) || f.size > 30 * 1048576 || f.size === 0) { skipped++; continue; }
           prog2.set(`${done} / ${todo.length}건 · ${g.address}\n첨부: ${f.name}`);
-          try { const fd = new FormData(); fd.append('file', f, f.name); await api('POST', `/api/cases/${c.id}/attachments`, fd); att++; } catch (e) { skipped++; }
+          try { const fd = new FormData(); fd.append('file', f, f.name); if (stageOf.has(f)) fd.append('folder', STAGE_DIRS[stageOf.get(f)][1]); await api('POST', `/api/cases/${c.id}/attachments`, fd); att++; } catch (e) { skipped++; }
         }
       } catch (e) { errors.push(`${r.folder}: ${e.message}`); }
     }

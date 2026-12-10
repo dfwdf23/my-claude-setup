@@ -324,6 +324,12 @@ func (s *Server) addAttachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	att := Attachment{ID: newID(), AddedAt: nowStamp()}
+	if fo := strings.Join(strings.Fields(r.FormValue("folder")), " "); fo != "" && !strings.ContainsAny(fo, "<>\\/") {
+		if rs := []rune(fo); len(rs) > 40 {
+			fo = string(rs[:40])
+		}
+		att.Folder = fo
+	}
 	switch k := r.FormValue("kind"); k {
 	case "사진", "위치도", "조사내역", "공문":
 		att.Kind = k

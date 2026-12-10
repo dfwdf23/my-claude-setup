@@ -54,7 +54,8 @@ type Attachment struct {
 	File    string `json:"file"`
 	Size    int64  `json:"size"`
 	AddedAt string `json:"addedAt"`
-	Kind    string `json:"kind,omitempty"` // 사진·위치도·조사내역·공문 구분
+	Kind    string `json:"kind,omitempty"`   // 사진·위치도·조사내역·공문 구분
+	Folder  string `json:"folder,omitempty"` // 가져온 단계 폴더 이름(사전통지·시정명령1차 …)
 }
 
 type Case struct {
