@@ -335,6 +335,7 @@ function viewLedger() {
   return [
     header('위반건축물 대장', '검색하고, 눌러서 바로 수정합니다.',
       h('button', { class: 'btn', onclick: () => importFolder() }, '폴더에서 가져오기'),
+      h('button', { class: 'btn', onclick: () => importEvidence() }, '사진·증빙 폴더'),
       h('button', { class: 'btn', onclick: () => importExcel() }, '엑셀 가져오기'),
       h('button', { class: 'btn', onclick: async () => { const ids = filtered().map(c => c.id); if (!ids.length) return toast('내려받을 건이 없습니다', true);
         const layout = await modal({ title: '엑셀로 내려받기', body: h('p', { style: 'margin:0' }, `지금 목록에 보이는 ${ids.length.toLocaleString()}건을 엑셀 파일로 저장합니다. 양식을 고르세요.`),
@@ -436,7 +437,7 @@ function drawDrawer() {
       h('div', { class: 'row', style: 'margin-bottom:14px' }, file, h('button', { class: 'btn pri', onclick: () => file.click() }, '파일 첨부'), h('span', { class: 'small muted' }, '현장사진, 민원서류, 공문 스캔본 등 · 파일당 30MB까지')),
       c.attachments.length ? h('div', { class: 'thumbs' }, c.attachments.map(a => { const url = `/api/cases/${c.id}/attachments/${a.id}`; return h('div', { class: 'thumb' },
         h('a', { class: isImg(a) ? '' : 'pv', href: url + (isImg(a) ? '' : '?dl=1'), target: '_blank', rel: 'noopener', title: a.name }, isImg(a) ? h('img', { src: url, alt: a.name, loading: 'lazy' }) : (a.file.split('.').pop() || '').toUpperCase() + ' 내려받기'),
-        h('div', { class: 'cap' }, h('span', { title: a.name }, a.name), h('button', { class: 'x', style: 'font-size:16px', 'aria-label': a.name + ' 삭제', onclick: async () => { if (!(await confirmBox('첨부 삭제', `“${a.name}” 파일을 삭제할까요?`, '삭제', true))) return; try { const out = await api('DELETE', `${url}`); c.attachments = out.attachments; putLocal(structuredClone({ ...S.cases.find(x => x.id === c.id), attachments: out.attachments })); drawDrawer(); } catch (e) { fail(e); } } }, '×'))); }))
+        h('div', { class: 'cap' }, h('span', { title: a.name }, a.kind && a.kind !== '사진' ? h('b', { style: 'color:var(--pri-ink);font-weight:600' }, a.kind + ' ') : null, a.name), h('button', { class: 'x', style: 'font-size:16px', 'aria-label': a.name + ' 삭제', onclick: async () => { if (!(await confirmBox('첨부 삭제', `“${a.name}” 파일을 삭제할까요?`, '삭제', true))) return; try { const out = await api('DELETE', `${url}`); c.attachments = out.attachments; putLocal(structuredClone({ ...S.cases.find(x => x.id === c.id), attachments: out.attachments })); drawDrawer(); } catch (e) { fail(e); } } }, '×'))); }))
         : h('div', { class: 'empty' }, h('b', {}, '첨부된 파일이 없습니다'), '“파일 첨부”를 눌러 현장사진이나 증빙서류를 붙여 두세요.'));
   }
   const panel = h('div', { class: 'drawer' + (w.hidden ? ' in' : ''), role: 'dialog', 'aria-modal': 'true', 'aria-label': '건 상세' },

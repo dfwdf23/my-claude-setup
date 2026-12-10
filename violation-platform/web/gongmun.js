@@ -120,6 +120,7 @@ async function dropFiles(files) {
   if (sheets.length && !drawerCase) acts.push({ label: '엑셀 대장으로 가져오기', run: () => importExcel(sheets[0]) });
   if (c) acts.push({ label: `이 건에 첨부 (${files.length}개)`, run: () => attachFiles(caseId, files) });
   if (c && docs.length === 1) acts.push({ label: '시정완료·일부시정 문서로 반영', run: () => importFixDoc(caseId, docs[0]) });
+  const imgs = of(EV_IMG); if (!drawerCase && imgs.length && files.some(f => (f._path || '').includes('/'))) acts.push({ label: `사진·증빙 폴더로 건에 맞춰 넣기 (${files.length}개)`, run: () => importEvidence(files) });
   if (docs.length && !drawerCase) acts.push({ label: `기존 사전통지·시정명령 공문으로 읽기 (${docs.length}개)`, run: () => { if (S.view !== 'docs') { S.view = 'docs'; render(); } return importGongmun(docs); } });
   if (!acts.length) return toast(c ? '이 형식의 파일은 넣을 수 없습니다' : '사진·기타 파일은 건을 연 뒤(대장에서 건 클릭) 놓으면 그 건에 첨부됩니다', true);
   if (acts.length === 1) return acts[0].run();
@@ -130,7 +131,7 @@ async function dropFiles(files) {
 // 폴더를 놓으면 안의 파일을 모두 꺼낸다(하위 폴더 포함, 최대 2,000개)
 async function entryFiles(entry, out) {
   if (out.length >= 2000) return;
-  if (entry.isFile) return new Promise(res => entry.file(f => { out.push(f); res(); }, () => res()));
+  if (entry.isFile) return new Promise(res => entry.file(f => { f._path = entry.fullPath.replace(/^\//, ''); out.push(f); res(); }, () => res()));
   if (entry.isDirectory) { const rd = entry.createReader(); for (;;) { const batch = await new Promise(res => rd.readEntries(res, () => res([]))); if (!batch.length) break; for (const e of batch) await entryFiles(e, out); } }
 }
 (() => {

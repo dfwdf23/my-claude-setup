@@ -322,6 +322,10 @@ func (s *Server) addAttachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	att := Attachment{ID: newID(), AddedAt: nowStamp()}
+	switch k := r.FormValue("kind"); k {
+	case "사진", "위치도", "조사내역", "공문":
+		att.Kind = k
+	}
 	att.File = att.ID + "." + ext
 	att.Name = safeAttName(hdr.Filename, att.File)
 	p, err := s.store.attPath(id, att.File)
