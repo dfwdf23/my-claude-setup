@@ -435,10 +435,29 @@ function drawDrawer() {
     const isImg = a => /\.(jpe?g|png|gif|webp|bmp)$/i.test(a.file);
     body = D.isNew ? h('div', { class: 'empty' }, h('b', {}, '먼저 저장해 주세요'), '기본정보를 저장한 뒤에 사진·증빙을 첨부할 수 있습니다.') : h('div', {},
       h('div', { class: 'row', style: 'margin-bottom:14px' }, file, h('button', { class: 'btn pri', onclick: () => file.click() }, '파일 첨부'), h('span', { class: 'small muted' }, '현장사진, 민원서류, 공문 스캔본 등 · 파일당 30MB까지')),
-      c.attachments.length ? h('div', { class: 'thumbs' }, c.attachments.map(a => { const url = `/api/cases/${c.id}/attachments/${a.id}`; return h('div', { class: 'thumb' },
-        h('a', { class: isImg(a) ? '' : 'pv', href: url + (isImg(a) ? '' : '?dl=1'), target: '_blank', rel: 'noopener', title: a.name }, isImg(a) ? h('img', { src: url, alt: a.name, loading: 'lazy' }) : (a.file.split('.').pop() || '').toUpperCase() + ' 내려받기'),
-        /\.hwpx$/i.test(a.file) ? h('button', { class: 'btn sm', style: 'margin:6px 8px 0', onclick: () => viewHwpx(c.attachments.map(att => ({ caseId: c.id, att })), c.attachments.filter(x => /\.hwpx$/i.test(x.file)).indexOf(a)) }, '표 보기') : null,
-        h('div', { class: 'cap' }, h('span', { title: (a.folder ? `[${a.folder}] ` : '') + a.name }, a.folder ? h('b', { class: 'att-folder' }, a.folder + ' ') : null, a.kind && a.kind !== '사진' ? h('b', { style: 'color:var(--pri-ink);font-weight:600' }, a.kind + ' ') : null, a.name), h('button', { class: 'x', style: 'font-size:16px', 'aria-label': a.name + ' 삭제', onclick: async () => { if (!(await confirmBox('첨부 삭제', `“${a.name}” 파일을 삭제할까요?`, '삭제', true))) return; try { const out = await api('DELETE', `${url}`); c.attachments = out.attachments; putLocal(structuredClone({ ...S.cases.find(x => x.id === c.id), attachments: out.attachments })); drawDrawer(); } catch (e) { fail(e); } } }, '×'))); }))
+      c.attachments.length ? (() => {
+        // 한 줄 = 공문 한 건(같은 이름의 pdf·odt는 한 줄) 또는 붙임파일 하나. "연도 · 단계 · 공문/붙임(위치도 등)" 순으로 보여 준다.
+        const DOCX = ['pdf', 'odt', 'hwp', 'hwpx', 'docx'], ext = a => (a.file.split('.').pop() || '').toLowerCase();
+        const stageName = a => a.folder || (() => { const i = a.name.replace(/\.[^.]+$/, '').split(/[_\s]+/).map(stageDirIdx).find(x => x >= 0); return i >= 0 ? STAGE_DIRS[i][1] : ''; })();
+        const isDoc = a => !!ymdOfName(a.name) && DOCX.includes(ext(a)) && !/붙임|첨부/.test(a.name);
+        const groups = new Map();
+        for (const a of c.attachments) { const st = stageName(a), doc = isDoc(a) || (a.kind === '공문' && DOCX.includes(ext(a))), k = doc ? `D|${st}|${baseOfName(a.name).toLowerCase()}` : `A|${a.id}`;
+          if (!groups.has(k)) groups.set(k, { stage: st, doc, date: ymdOfName(a.name), name: doc ? baseOfName(a.name) : a.name, files: [] }); groups.get(k).files.push(a); }
+        const rows = [...groups.values()], stDate = {}; // 붙임파일은 같은 단계 공문의 날짜를 따른다
+        for (const r of rows) if (r.doc && r.date && r.stage && (!stDate[r.stage] || r.date < stDate[r.stage])) stDate[r.stage] = r.date;
+        for (const r of rows) { r.when = r.date || stDate[r.stage] || ''; r.year = (r.when || (r.files[0].addedAt || '')).slice(0, 4); r.si = r.stage ? Math.max(0, stageDirIdx(r.stage)) : 99;
+          const a = r.files[0]; r.type = r.doc ? '공문' : '붙임 · ' + ((a.kind && a.kind !== '공문' ? a.kind : '') || evKind(a.name) || (isImg(a) ? '사진' : '기타')).replace(/^공문$/, '기타'); }
+        rows.sort((a, b) => (a.when || '9999').localeCompare(b.when || '9999') || a.si - b.si || (a.doc ? 0 : 1) - (b.doc ? 0 : 1) || a.name.localeCompare(b.name));
+        const del = async a => { if (!(await confirmBox('첨부 삭제', `“${a.name}” 파일을 삭제할까요?`, '삭제', true))) return; try { const out = await api('DELETE', `/api/cases/${c.id}/attachments/${a.id}`); c.attachments = out.attachments; putLocal(structuredClone({ ...S.cases.find(x => x.id === c.id), attachments: out.attachments })); drawDrawer(); } catch (e) { fail(e); } };
+        return h('div', { class: 'attlist' }, rows.map((r, ri) => { const first = ri === 0 || rows[ri - 1].year !== r.year || rows[ri - 1].stage !== r.stage;
+          return h('div', { class: 'att-row' + (first ? ' first' : '') },
+            h('span', { class: 'att-year num' }, r.year || '-'), h('span', { class: 'att-folder' }, r.stage || '단계 미지정'),
+            h('span', { class: 'att-type' + (r.doc ? ' doc' : '') }, r.type),
+            h('span', { class: 'att-name', title: r.files.map(a => a.name).join('\n') }, r.files.length === 1 && isImg(r.files[0]) ? h('a', { class: 'thumb', href: `/api/cases/${c.id}/attachments/${r.files[0].id}`, target: '_blank', rel: 'noopener' }, h('img', { src: `/api/cases/${c.id}/attachments/${r.files[0].id}`, alt: r.name, loading: 'lazy' })) : null, r.when && r.doc ? h('span', { class: 'num muted' }, r.when + ' ') : null, r.name),
+            h('span', { class: 'att-files' }, r.files.map(a => { const url = `/api/cases/${c.id}/attachments/${a.id}`; return h('span', { class: 'att-file' },
+              h('a', { href: url + (isImg(a) ? '' : '?dl=1'), target: '_blank', rel: 'noopener', title: a.name + (isImg(a) ? ' 보기' : ' 내려받기') }, ext(a).toUpperCase()),
+              /\.hwpx$/i.test(a.file) ? h('button', { class: 'lnk', onclick: () => viewHwpx(c.attachments.map(att => ({ caseId: c.id, att })), c.attachments.filter(x => /\.hwpx$/i.test(x.file)).indexOf(a)) }, '표 보기') : null,
+              h('button', { class: 'x', 'aria-label': a.name + ' 삭제', onclick: () => del(a) }, '×')); }))); })); })()
         : h('div', { class: 'empty' }, h('b', {}, '첨부된 파일이 없습니다'), '“파일 첨부”를 눌러 현장사진이나 증빙서류를 붙여 두세요.'));
   }
   const panel = h('div', { class: 'drawer' + (w.hidden ? ' in' : ''), role: 'dialog', 'aria-modal': 'true', 'aria-label': '건 상세' },

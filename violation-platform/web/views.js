@@ -492,6 +492,7 @@ async function importExcel(pre) {
 (async () => {
   try { await load(); render(); }
   catch (e) { $('#main').replaceChildren(h('div', { class: 'card empty' }, h('b', {}, '자료를 불러오지 못했습니다'), e.message)); return; }
+  mergeDuplicates(true).catch(() => {}); // 폴더 가져오기로 생긴 중복 건이 있으면 시작할 때 정리
   const wid = uid(); // 창마다 고유 번호: 창이 여러 개여도 마지막 창이 닫힐 때만 프로그램이 끝난다
   const ping = () => fetch('/api/ping?w=' + wid, { method: 'POST', headers: { 'X-VBX': '1' } }).catch(() => {});
   ping(); setInterval(ping, 5000);

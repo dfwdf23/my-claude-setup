@@ -76,13 +76,33 @@ function progressBox(title) {
 }
 
 // 폴더 이름에는 리 이름이 없으므로(읍면-지번), 대장에 이미 있는 건(예: "○○면 △△리 123-4")은 읍면 + 지번 + 건축주로 찾아 합친다
-function findLedgerCase(address, eup, owner) {
+function findLedgerCase(address, eup, owner, pool) {
   const lot = /(산\s*)?(\d+)(?:-(\d+))?$/.exec(String(address || '').trim()); if (!lot) return null;
   const re = new RegExp(`(^|[^0-9-])${lot[1] ? '산\\s*' : ''}${lot[2]}${lot[3] ? '\\s*-\\s*' + lot[3] : '(?!\\s*-\\s*[1-9])'}(?![0-9])`);
-  let c = S.cases.filter(x => re.test(x.address || '') && !!lot[1] === /산\s*\d/.test(x.address || '') && (!eup || norm(x.address).includes(norm(eup)) || norm(x.dong) === norm(eup) || norm(x.dong) === norm(eup.replace(/(읍|면)$/, ''))));
+  let c = (pool || S.cases).filter(x => re.test(x.address || '') && !!lot[1] === /산\s*\d/.test(x.address || '') && (!eup || norm(x.address).includes(norm(eup)) || norm(x.dong) === norm(eup) || norm(x.dong) === norm(eup.replace(/(읍|면)$/, ''))));
   if (owner) { const same = c.filter(x => norm(x.owner) === norm(owner)); c = same.length ? same : c.filter(x => !x.owner); }
   if (!c.length) return null;
   return c.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))[0]; // 여럿이면 먼저 등록된 건(원래 대장의 건)
+}
+
+// 중복 건 자동 정리: 예전에 폴더에서 가져오며 따로 만들어진 건(리 이름 없는 "읍면 지번")을, 같은 읍면·지번·건축주의 원래 건으로 합친다.
+// 잘못 합치지 않도록 조건을 좁게 둔다: 폴더에서 만든 건이고, 건축주가 적혀 있고, 맞는 원래 건이 정확히 하나일 때만.
+const isFolderMade = c => /(^|\n)폴더에서 가져옴:/.test(c.memo || '') && /(읍|면)\s+(산\s*)?\d/.test(c.address || '') && !/[가-힣0-9](리|동|가)\s+(산\s*)?\d/.test(c.address || '');
+function findDuplicates() {
+  const real = S.cases.filter(c => !isFolderMade(c)), out = [];
+  for (const d of S.cases.filter(isFolderMade)) { if (!norm(d.owner)) continue;
+    const eup = d.dong || (/([가-힣0-9]+(?:읍|면))\s/.exec(d.address) || [, ''])[1], lot = /(산\s*)?(\d+)(?:-(\d+))?$/.exec(d.address.trim()); if (!lot || !eup) continue;
+    const hits = real.filter(x => norm(x.owner) === norm(d.owner) && findLedgerCase(d.address, eup, d.owner, [x]));
+    if (hits.length === 1) out.push({ from: d, to: hits[0] }); }
+  return out;
+}
+async function mergeDuplicates(quiet) {
+  const pairs = findDuplicates(); if (!pairs.length) return 0;
+  const lines = []; let n = 0;
+  for (const { from, to } of pairs) { try { const r = await api('POST', `/api/cases/${to.id}/merge`, { from: from.id }); S.cases = r.cases; n++; lines.push(`${from.address} (${from.owner}) → ${to.mgmtNo} ${to.address} · 첨부 ${r.moved}개 옮김`); } catch (e) { lines.push(`${from.address}: 합치지 못함 — ${e.message}`); } }
+  if (n) render();
+  if (!quiet || n) modal({ title: `중복 건 ${n}건을 원래 건으로 합쳤습니다`, body: lines.join('\n') + '\n\n폴더에서 가져오며 따로 만들어졌던 건의 처분 이력과 첨부를 원래 건으로 옮기고, 중복 건은 지웠습니다. 합치기 직전 상태는 자동 백업(자료 합치기·백업 화면)에 남아 있습니다.', buttons: [{ label: '확인', cls: 'pri', value: true }] });
+  return n;
 }
 
 async function importFolder() {
@@ -256,5 +276,6 @@ async function importFolder() {
   } finally { prog2.close(); }
   try { await load(); } catch (e) { fail(e); }
   go('ledger');
-  modal({ title: '폴더 가져오기 결과', body: `${done}건을 등록하고 파일 ${att}개를 첨부했습니다.` + (merged ? `\n이 중 ${merged}건은 대장에 이미 있던 건에 합쳤습니다(새로 만든 건 ${done - merged}건).` : '') + (same ? `\n이미 붙어 있어 건너뛴 파일 ${same}개` : '') + (attErr.length ? `\n\n첨부 실패 ${attErr.length}개:\n${attErr.slice(0, 8).join('\n')}` : '') + (skipped ? `\n첨부하지 않은 파일 ${skipped}개 (30MB 초과이거나 첨부할 수 없는 형식)` : '') + (errors.length ? `\n\n등록 실패:\n${errors.slice(0, 10).join('\n')}` : '') + '\n\n자동으로 읽은 값이므로 대장에서 한 번씩 확인해 주세요.', buttons: [{ label: '확인', cls: 'pri', value: true }] });
+  await modal({ title: '폴더 가져오기 결과', body: `${done}건을 등록하고 파일 ${att}개를 첨부했습니다.` + (merged ? `\n이 중 ${merged}건은 대장에 이미 있던 건에 합쳤습니다(새로 만든 건 ${done - merged}건).` : '') + (same ? `\n이미 붙어 있어 건너뛴 파일 ${same}개` : '') + (attErr.length ? `\n\n첨부 실패 ${attErr.length}개:\n${attErr.slice(0, 8).join('\n')}` : '') + (skipped ? `\n첨부하지 않은 파일 ${skipped}개 (30MB 초과이거나 첨부할 수 없는 형식)` : '') + (errors.length ? `\n\n등록 실패:\n${errors.slice(0, 10).join('\n')}` : '') + '\n\n자동으로 읽은 값이므로 대장에서 한 번씩 확인해 주세요.', buttons: [{ label: '확인', cls: 'pri', value: true }] });
+  if (auto) await mergeDuplicates(true); // 예전에 따로 만들어진 중복 건이 있으면 함께 정리
 }
