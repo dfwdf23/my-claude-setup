@@ -75,6 +75,16 @@ function progressBox(title) {
   return { set: t => { line.textContent = t; }, close: () => { wrap.hidden = true; wrap.replaceChildren(); } };
 }
 
+// 폴더 이름에는 리 이름이 없으므로(읍면-지번), 대장에 이미 있는 건(예: "○○면 △△리 123-4")은 읍면 + 지번 + 건축주로 찾아 합친다
+function findLedgerCase(address, eup, owner) {
+  const lot = /(산\s*)?(\d+)(?:-(\d+))?$/.exec(String(address || '').trim()); if (!lot) return null;
+  const re = new RegExp(`(^|[^0-9-])${lot[1] ? '산\\s*' : ''}${lot[2]}${lot[3] ? '\\s*-\\s*' + lot[3] : '(?!\\s*-\\s*[1-9])'}(?![0-9])`);
+  let c = S.cases.filter(x => re.test(x.address || '') && !!lot[1] === /산\s*\d/.test(x.address || '') && (!eup || norm(x.address).includes(norm(eup)) || norm(x.dong) === norm(eup) || norm(x.dong) === norm(eup.replace(/(읍|면)$/, ''))));
+  if (owner) { const same = c.filter(x => norm(x.owner) === norm(owner)); c = same.length ? same : c.filter(x => !x.owner); }
+  if (!c.length) return null;
+  return c.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))[0]; // 여럿이면 먼저 등록된 건(원래 대장의 건)
+}
+
 async function importFolder() {
   const ai = S.set.ai || {};
   const pick = h('input', { type: 'file', webkitdirectory: true, multiple: true });
@@ -185,7 +195,8 @@ async function importFolder() {
       }
       row.big = fs.filter(f => f.size > 30 * 1048576).map(f => f.name);
       row.badExt = fs.filter(f => f.size > 0 && f.size <= 30 * 1048576 && !ATT_EXT.includes(extOfName(f.name))).map(f => f.name);
-      row.on = !!g.address && !have.has(norm(g.address)); row.dup = !!g.address && have.has(norm(g.address));
+      row.exist = auto && g.address ? findLedgerCase(g.address, g.dong, g.owner) : null; // 대장에 이미 있는 건이면 새로 만들지 않고 그 건에 합친다
+      row.on = !!g.address && (!!row.exist || !have.has(norm(g.address))); row.dup = !row.exist && !!g.address && have.has(norm(g.address));
       rows.push(row);
     }
   } finally { prog.close(); }
@@ -197,6 +208,7 @@ async function importFolder() {
   for (const r of rows) tbody.append(h('tr', { style: 'cursor:default' },
     h('td', {}, h('input', { type: 'checkbox', style: 'width:auto', checked: r.on, 'aria-label': r.folder + ' 등록', onchange: e => { r.on = e.target.checked; drawSum(); } })),
     h('td', { style: 'min-width:190px;max-width:260px' }, h('div', { style: 'font-weight:600;overflow-wrap:anywhere' }, auto ? r.key.split('/').slice(1).join(' › ') || r.folder : r.folder), h('div', { class: 'small muted' }, `파일 ${r.files.length}개 · 문서 ${r.docs}개 읽음` + (r.dup ? ' · 대장에 있음' : '') + (r.g.usedAI ? ' · AI' : '')),
+      r.exist ? h('div', { class: 'small', style: 'color:var(--pri-ink);font-weight:600;overflow-wrap:anywhere' }, `대장의 기존 건에 합칩니다: ${r.exist.mgmtNo} ${r.exist.address}`) : null,
       auto ? h('div', { class: 'small muted', title: r.history.map(x => `${x.date} ${x.kind} ${x.note}`).join('\n') }, `처분 이력 ${r.history.length}개 · ${r.stages.join(', ')}`) : null,
       r.unread.length ? h('div', { class: 'small', style: 'color:var(--warn)', title: r.unread.join('\n') }, `못 읽은 문서 ${r.unread.length}개`) : null,
       r.big.length ? h('div', { class: 'small', style: 'color:var(--warn);overflow-wrap:anywhere' }, `30MB 초과로 첨부 제외: ${r.big.join(', ')}`) : null,
@@ -214,24 +226,35 @@ async function importFolder() {
 
   // 4) 등록 + 첨부
   const prog2 = progressBox('대장에 등록하는 중입니다');
-  let done = 0, att = 0, skipped = 0; const errors = [];
+  let done = 0, att = 0, skipped = 0, merged = 0, same = 0; const errors = [], attErr = [];
   try {
     for (const r of todo) {
       prog2.set(`${done + 1} / ${todo.length}건 · ${r.g.address}`);
       const g = r.g;
       try {
-        const c = await saveCase({ ...blankCase(), source: '기타', address: g.address.trim(), dong: g.dong || '', owner: g.owner || '', ownerAddr: g.ownerAddr || '', phone: g.phone || '', vtype: g.vtype, desc: g.desc || '', structure: g.structure || '', use: g.use || '',
+        let c;
+        if (r.exist && S.cases.some(x => x.id === r.exist.id)) { // 기존 건: 없는 이력만 보태고, 단계는 더 나중일 때만 바꾼다
+          const e = structuredClone(S.cases.find(x => x.id === r.exist.id));
+          for (const hi of r.history) if (!e.history.some(x => x.date === hi.date && x.kind === hi.kind)) e.history.push(hi);
+          if (STAGES.indexOf(g.stage) > STAGES.indexOf(e.stage) && !CLOSED.includes(e.stage)) e.stage = g.stage;
+          if (!e.owner && g.owner) e.owner = g.owner;
+          if (!String(e.memo || '').includes(r.key)) e.memo = [e.memo, `폴더 자료 합침: ${r.key}`].filter(Boolean).join('\n');
+          c = await saveCase(e); merged++;
+        } else {
+        c = await saveCase({ ...blankCase(), source: '기타', address: g.address.trim(), dong: g.dong || '', owner: g.owner || '', ownerAddr: g.ownerAddr || '', phone: g.phone || '', vtype: g.vtype, desc: g.desc || '', structure: g.structure || '', use: g.use || '',
           area: +g.area || 0, receivedDate: g.receivedDate || '', dueDate: g.dueDate || '', stage: g.stage, articles: g.articles || [], history: r.history, memo: `폴더에서 가져옴: ${r.key}` });
+        }
         done++;
         for (const f of r.files) {
           if (!ATT_EXT.includes(extOfName(f.name)) || f.size > 30 * 1048576 || f.size === 0) { skipped++; continue; }
+          if (r.exist && (c.attachments || []).some(x => x.name === f.name && x.size === f.size)) { same++; continue; } // 이미 붙어 있는 파일
           prog2.set(`${done} / ${todo.length}건 · ${g.address}\n첨부: ${f.name}`);
-          try { const fd = new FormData(); fd.append('file', f, f.name); if (stageOf.has(f)) fd.append('folder', STAGE_DIRS[stageOf.get(f)][1]); await api('POST', `/api/cases/${c.id}/attachments`, fd); att++; } catch (e) { skipped++; }
+          try { const fd = new FormData(); fd.append('file', f, f.name); if (stageOf.has(f)) fd.append('folder', STAGE_DIRS[stageOf.get(f)][1]); await api('POST', `/api/cases/${c.id}/attachments`, fd); att++; } catch (e) { skipped++; attErr.push(`${f.name}: ${e.message}`); }
         }
       } catch (e) { errors.push(`${r.folder}: ${e.message}`); }
     }
   } finally { prog2.close(); }
   try { await load(); } catch (e) { fail(e); }
   go('ledger');
-  modal({ title: '폴더 가져오기 결과', body: `${done}건을 등록하고 파일 ${att}개를 첨부했습니다.` + (skipped ? `\n첨부하지 않은 파일 ${skipped}개 (30MB 초과이거나 첨부할 수 없는 형식)` : '') + (errors.length ? `\n\n등록 실패:\n${errors.slice(0, 10).join('\n')}` : '') + '\n\n자동으로 읽은 값이므로 대장에서 한 번씩 확인해 주세요.', buttons: [{ label: '확인', cls: 'pri', value: true }] });
+  modal({ title: '폴더 가져오기 결과', body: `${done}건을 등록하고 파일 ${att}개를 첨부했습니다.` + (merged ? `\n이 중 ${merged}건은 대장에 이미 있던 건에 합쳤습니다(새로 만든 건 ${done - merged}건).` : '') + (same ? `\n이미 붙어 있어 건너뛴 파일 ${same}개` : '') + (attErr.length ? `\n\n첨부 실패 ${attErr.length}개:\n${attErr.slice(0, 8).join('\n')}` : '') + (skipped ? `\n첨부하지 않은 파일 ${skipped}개 (30MB 초과이거나 첨부할 수 없는 형식)` : '') + (errors.length ? `\n\n등록 실패:\n${errors.slice(0, 10).join('\n')}` : '') + '\n\n자동으로 읽은 값이므로 대장에서 한 번씩 확인해 주세요.', buttons: [{ label: '확인', cls: 'pri', value: true }] });
 }
