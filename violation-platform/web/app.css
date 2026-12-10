@@ -297,3 +297,15 @@ label.f,div.f{font-weight:500;color:var(--ink2)}
 #dropveil{position:fixed;inset:0;z-index:90;background:rgba(37,110,244,.08);display:grid;place-items:center;pointer-events:none;padding:24px}
 #dropveil>div{border:2px dashed var(--pri);background:rgba(255,255,255,.94);border-radius:14px;padding:34px 56px;text-align:center;display:grid;gap:6px}
 #dropveil b{font-size:20px;font-weight:600}#dropveil span{color:var(--ink2);font-size:14px}
+
+/* 한글파일 표 보기 */
+.hx-head{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:10px}.hx-head select{width:auto;max-width:520px}
+.hx-nav{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+.hx-nav .chip{border:1px solid var(--line);background:#fff;cursor:pointer;padding:5px 9px;font:inherit;font-size:12.5px}
+.hx-nav .chip.on{border-color:#f2b170;background:#fff3e2;color:var(--ink);font-weight:600}
+.hx-stage{background:var(--fill);border-radius:8px;padding:18px;max-height:62vh;overflow:auto}
+.hx-title{font-weight:600;font-size:15px;margin-bottom:10px}
+.hx-table{border-collapse:collapse;width:100%;background:#fff}
+.hx-table td{border:1px solid #9aa3ad;padding:6px;text-align:center;vertical-align:middle}
+.hx-table img{max-width:100%;max-height:52vh;display:block;margin:0 auto;cursor:zoom-in}
+.hx-cap{padding:4px 2px;font-size:14px;white-space:pre-wrap}

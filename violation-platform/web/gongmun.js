@@ -106,6 +106,8 @@ async function attachFiles(caseId, files) {
       putLocal(structuredClone({ ...S.cases.find(x => x.id === caseId), attachments: out.attachments, updatedAt: out.updatedAt })); if (D && D.c.id === caseId) { D.c.attachments = out.attachments; D.c.updatedAt = out.updatedAt; } okN++; }
     catch (e) { toast(`${f.name}: ${e.message}`, true); } }
   if (okN) toast(`${okN}개 파일을 첨부했습니다`);
+  const hx = files.filter(f => /\.hwpx$/i.test(f.name)); // 한글파일을 넣었으면 표를 바로 띄워 확인하게 한다
+  if (hx.length) { const c = S.cases.find(x => x.id === caseId), list = (c.attachments || []).filter(a => hx.some(f => f.name === a.name && f.size === a.size)).map(att => ({ caseId, att })); if (list.length) setTimeout(() => viewHwpx(list, 0)); }
   if (D && D.c.id === caseId && !$('#drawerWrap').hidden) { D.tab = 'att'; drawDrawer(); } else render();
 }
 async function dropFiles(files) {

@@ -74,6 +74,40 @@ async function importEvidence(pre) {
     try { const fd = new FormData(); fd.append('file', r.f, r.f.name); if (r.kind) fd.append('kind', r.kind); const out = await api('POST', `/api/cases/${r.caseId}/attachments`, fd);
       putLocal(structuredClone({ ...c, attachments: out.attachments, updatedAt: out.updatedAt })); done++; touched.add(r.caseId); } catch { bad++; } }
   prog2.close();
-  await modal({ title: '사진·증빙 넣기 결과', body: `${touched.size}건에 파일 ${done}개를 첨부했습니다.` + (dup ? `\n이미 붙어 있어 건너뛴 파일 ${dup}개` : '') + (bad ? `\n첨부하지 못한 파일 ${bad}개` : '') + '\n\n각 건의 “사진·증빙” 탭에서 확인할 수 있습니다.', buttons: [{ label: '확인', cls: 'pri', value: true }] });
+  const hxList = [...touched].flatMap(id => { const c = S.cases.find(x => x.id === id); return (c.attachments || []).filter(a => /\.hwpx$/i.test(a.file) && todo.some(r => r.caseId === id && r.f.name === a.name && r.f.size === a.size)).map(att => ({ caseId: id, att })); });
+  const see = await modal({ title: '사진·증빙 넣기 결과', body: `${touched.size}건에 파일 ${done}개를 첨부했습니다.` + (dup ? `\n이미 붙어 있어 건너뛴 파일 ${dup}개` : '') + (bad ? `\n첨부하지 못한 파일 ${bad}개` : '') + '\n\n각 건의 “사진·증빙” 탭에서 확인할 수 있습니다.' + (hxList.length ? `\n한글파일 ${hxList.length}개는 표별로 바로 확인할 수 있습니다.` : ''),
+    buttons: hxList.length ? [{ label: '닫기', value: false }, { label: '한글파일 표 확인', cls: 'pri', value: true }] : [{ label: '확인', cls: 'pri', value: true }] });
   render();
+  if (see && hxList.length) viewHwpx(hxList, 0);
+}
+
+// ───────── 한글(.hwpx) 첨부를 표별로 보기 ─────────
+// list: [{ caseId, att }] — 여러 파일이면 위에서 파일을 바꿔 가며 본다. 표는 한 번에 하나씩 크게 띄우고 이전/다음으로 넘긴다.
+async function viewHwpx(list, start) {
+  list = list.filter(x => /\.hwpx$/i.test(x.att.file || x.att.name)); if (!list.length) return toast('표로 볼 수 있는 한글(.hwpx) 파일이 없습니다', true);
+  let fi = Math.max(0, start || 0), bi = 0, blocks = [], labels = [];
+  const stage = h('div', { class: 'hx-stage' }), nav = h('div', { class: 'hx-nav' }), head = h('div', { class: 'hx-head' });
+  const base = () => `/api/cases/${list[fi].caseId}/attachments/${list[fi].att.id}`;
+  const draw = () => {
+    const b = blocks[bi];
+    nav.replaceChildren(...labels.map((t, i) => h('button', { class: 'chip' + (i === bi ? ' on' : ''), onclick: () => { bi = i; draw(); } }, `${i + 1}. ${t}`)));
+    if (!b) return stage.replaceChildren(h('div', { class: 'empty' }, h('b', {}, '이 파일에는 표가 없습니다'), '내려받아 한글에서 확인해 주세요.'));
+    stage.replaceChildren(h('div', { class: 'row', style: 'justify-content:space-between;margin-bottom:10px;flex-wrap:nowrap' }, h('div', { class: 'hx-title', style: 'margin:0' }, labels[bi]), h('div', { class: 'row', style: 'gap:6px;flex:none' }, h('button', { class: 'btn sm', disabled: bi === 0, onclick: () => { bi--; draw(); } }, '← 이전 표'), h('span', { class: 'small muted' }, `${bi + 1} / ${blocks.length}`), h('button', { class: 'btn sm pri', disabled: bi >= blocks.length - 1, onclick: () => { bi++; draw(); } }, '다음 표 →'))),
+      h('table', { class: 'hx-table' }, h('tbody', {}, b.rows.map(r => h('tr', {}, r.map(c => h('td', { colspan: c.colSpan, rowspan: c.rowSpan }, (c.imgs || []).map(id => h('img', { src: `${base()}/img/${id}`, alt: '', loading: 'lazy', onclick: e => window.open(e.target.src, '_blank', 'noopener') })), c.text ? h('div', { class: 'hx-cap' }, c.text) : null)))))));
+    stage.scrollTop = 0;
+  };
+  const loadFile = async () => {
+    const c = S.cases.find(x => x.id === list[fi].caseId);
+    head.replaceChildren(list.length > 1 ? sel(list.map((x, i) => [String(i), `${(S.cases.find(k => k.id === x.caseId) || {}).address || ''} — ${x.att.name}`]), String(fi), { oninput: e => { fi = +e.target.value; loadFile(); } }) : h('b', {}, list[fi].att.name),
+      h('span', { class: 'small muted' }, c ? `${c.mgmtNo} ${c.address} · ${c.owner || '-'}` : ''), h('a', { class: 'btn sm', href: base() + '?dl=1' }, '파일 내려받기'));
+    stage.replaceChildren(h('div', { class: 'empty' }, '읽는 중…'));
+    try { blocks = (await api('GET', base() + '/tables')).blocks || []; } catch (e) { blocks = []; toast(e.message, true); }
+    // 표 이름: 표 바로 앞의 글. 없으면 앞 표의 이름을 이어받고, 표 안의 설명 글(예: "A 벽돌구조 69.5㎡")을 붙인다.
+    let sec = ''; labels = blocks.map(b => { if (b.title) sec = b.title.replace(/^[○◦▣■□●\-\s]+/, ''); const cap = b.rows.flat().map(c => c.text).filter(Boolean).join(' ').trim(); return [sec || '표', cap.slice(0, 40)].filter(Boolean).join(' — '); });
+    bi = 0; draw();
+  };
+  const onKey = e => { if (e.key === 'ArrowRight' && bi < blocks.length - 1) { bi++; draw(); } else if (e.key === 'ArrowLeft' && bi > 0) { bi--; draw(); } };
+  document.addEventListener('keydown', onKey);
+  const p = modal({ title: '한글파일 표 보기', wide: true, body: h('div', { class: 'hx' }, head, nav, stage), buttons: [{ label: '닫기', cls: 'pri', value: true }] });
+  await loadFile(); await p; document.removeEventListener('keydown', onKey);
 }

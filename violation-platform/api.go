@@ -115,6 +115,8 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("PUT /api/settings", s.putSettings)
 	mux.HandleFunc("POST /api/cases/{id}/attachments", s.addAttachment)
 	mux.HandleFunc("GET /api/cases/{id}/attachments/{aid}", s.getAttachment)
+	mux.HandleFunc("GET /api/cases/{id}/attachments/{aid}/tables", s.hwpxTables)
+	mux.HandleFunc("GET /api/cases/{id}/attachments/{aid}/img/{name}", s.hwpxImage)
 	mux.HandleFunc("DELETE /api/cases/{id}/attachments/{aid}", s.delAttachment)
 	mux.HandleFunc("POST /api/export/xlsx", s.exportXLSX)
 	mux.HandleFunc("POST /api/import/xlsx", s.importXLSX)
